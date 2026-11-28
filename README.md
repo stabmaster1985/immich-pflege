@@ -105,6 +105,8 @@ services:
       IMMICH_KEY_JULIA: "..."
 ```
 
+Hast du die `docker-compose.yml` schon direkt angepasst, verschiebt `bash updater/override-anlegen.sh` die Änderungen automatisch: Umgebungsvariablen und Volumes in die Override-Datei, den Port in die `.env`. Danach setzt es die Datei zurück. Was es nicht zuordnen kann, meldet es, ohne etwas zu ändern.
+
 Hast du die `docker-compose.yml` trotzdem direkt geändert, legt der Dienst die Änderungen beim Umschalten beiseite und spielt sie danach wieder ein. Ändert das Update dieselben Zeilen, schaltet er nicht um und meldet die Datei. Dann die Anpassung in die Override-Datei übertragen und die Datei mit `git checkout -- docker-compose.yml` zurücksetzen.
 
 ### Optional: Aktualisieren per n8n
