@@ -19,7 +19,7 @@ def test_healthz_and_ui(web):
     assert r.status_code == 200 and "Immich-Pflege" in r.text
     html = web.get("/").text
     scripts = re.findall(r'src="static/(app-[a-z]+\.js)\?v=[0-9a-f]{10}"', html)
-    assert scripts[0] == "app-core.js" and scripts[-1] == "app-shell.js" and len(scripts) == 11  # mit Versions-Hash
+    assert scripts[0] == "app-core.js" and scripts[-1] == "app-shell.js" and len(scripts) == 12  # mit Versions-Hash
     assert all(web.get(f"/static/{f}").status_code == 200 for f in scripts)
     # keine externen Ressourcen
     for f in ("/", *(f"/static/{s}" for s in scripts), "/static/app.css", "/sw.js", "/static/manifest.webmanifest"):

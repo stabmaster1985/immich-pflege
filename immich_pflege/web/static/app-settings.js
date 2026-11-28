@@ -11,6 +11,19 @@ async function loadSettings() {
   };
   $("#set-url").value = d.immich_url; lock("#set-url", "immich_url");
   $("#set-mqtt-on").checked = d.mqtt_enabled; lock("#set-mqtt-on", "mqtt_enabled");
+  $("#set-ftp-host").value = d.ftp_host; lock("#set-ftp-host", "ftp_host");
+  $("#set-ftp-port").value = d.ftp_port; lock("#set-ftp-port", "ftp_port");
+  $("#set-ftp-user").value = d.ftp_user; lock("#set-ftp-user", "ftp_user");
+  $("#set-ftp-pass").value = ""; lock("#set-ftp-pass", "ftp_password");
+  $("#set-ftp-pass").placeholder = d.ftp_password_gesetzt ? "gespeichert" : "nicht gesetzt";
+  $("#set-ftp-tls").checked = d.ftp_tls; lock("#set-ftp-tls", "ftp_tls");
+  $("#set-ftp-dir").value = d.ftp_dir; lock("#set-ftp-dir", "ftp_dir");
+  $("#set-ftp-url").value = d.ftp_public_url; lock("#set-ftp-url", "ftp_public_url");
+  $("#set-upl-album").value = d.upload_album; lock("#set-upl-album", "upload_album");
+  $("#set-upl-format").value = d.upload_format; lock("#set-upl-format", "upload_format");
+  $("#set-upl-remove").checked = d.upload_remove; lock("#set-upl-remove", "upload_remove");
+  $("#set-upl-auto").checked = d.upload_auto; lock("#set-upl-auto", "upload_auto");
+  $("#set-upl-notify").checked = d.upload_notify; lock("#set-upl-notify", "upload_notify");
   $("#set-mqtt-host").value = d.mqtt_host; lock("#set-mqtt-host", "mqtt_host");
   $("#set-mqtt-port").value = d.mqtt_port; lock("#set-mqtt-port", "mqtt_port");
   $("#set-mqtt-user").value = d.mqtt_user; lock("#set-mqtt-user", "mqtt_user");
@@ -136,6 +149,18 @@ function readSettingsForm() {
   put("update_repo", $("#set-upd-repo").value.trim());
   put("update_webhook_url", $("#set-upd-url").value.trim());
   put("update_webhook_header", $("#set-upd-header").value.trim());
+  put("ftp_host", $("#set-ftp-host").value.trim());
+  put("ftp_port", Number($("#set-ftp-port").value) || 21);
+  put("ftp_user", $("#set-ftp-user").value.trim());
+  if ($("#set-ftp-pass").value) put("ftp_password", $("#set-ftp-pass").value);
+  put("ftp_tls", $("#set-ftp-tls").checked);
+  put("ftp_dir", $("#set-ftp-dir").value.trim() || "/");
+  put("ftp_public_url", $("#set-ftp-url").value.trim());
+  put("upload_album", $("#set-upl-album").value.trim());
+  put("upload_format", $("#set-upl-format").value);
+  put("upload_remove", $("#set-upl-remove").checked);
+  put("upload_auto", $("#set-upl-auto").checked);
+  put("upload_notify", $("#set-upl-notify").checked);
   put("mqtt_enabled", $("#set-mqtt-on").checked);
   put("mqtt_host", $("#set-mqtt-host").value.trim());
   put("mqtt_port", Number($("#set-mqtt-port").value) || 1883);
@@ -214,6 +239,21 @@ async function testConnection(btn) {
   } finally {
     busy(btn, false);
   }
+}
+
+async function testFtp(btn) {
+  const info = $("#set-ftp-info");
+  busy(btn, true);
+  info.textContent = "Verbinde …";
+  const body = { ftp_host: $("#set-ftp-host").value.trim(), ftp_port: Number($("#set-ftp-port").value) || 21,
+    ftp_user: $("#set-ftp-user").value.trim(), ftp_tls: $("#set-ftp-tls").checked, ftp_dir: $("#set-ftp-dir").value.trim(),
+    ftp_public_url: $("#set-ftp-url").value.trim() };
+  if ($("#set-ftp-pass").value) body.ftp_password = $("#set-ftp-pass").value;
+  try {
+    const r = await api("api/upload/test", { method: "POST", body });
+    info.textContent = `✓ Anmelden, Ordner anlegen, Schreiben und Löschen klappen` + (r.beispiel_link ? ` · Links z. B. ${r.beispiel_link}` : " · ohne Web-Adresse gibt es keine Links");
+    info.className = "test-ok";
+  } catch (e) { info.textContent = "✗ " + e.message; info.className = "test-bad"; } finally { busy(btn, false); }
 }
 
 function updateMqttFields() {

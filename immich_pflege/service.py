@@ -39,6 +39,7 @@ from .svc_staged import StagedMixin
 from .svc_stacks import StacksMixin
 from .svc_stats import StatsMixin
 from .svc_tags import TagsMixin
+from .svc_upload import UploadMixin
 from .svc_base import (CONFIRM_TRASH, KEY_PERMISSIONS, ActionError, NotConfigured, check_server,  # noqa: F401
                        key_permissions, n_media)
 
@@ -53,7 +54,7 @@ THUMB_PARALLEL = 6  # gleichzeitige Vorschau-Anfragen an Immich
 THUMB_RETRY_S = (0.5, 2.0)  # Wartezeiten vor dem 2. und 3. Versuch
 
 
-class Pflege(PeopleMixin, StatsMixin, StacksMixin, AutoStageMixin, StagedMixin, TagsMixin):
+class Pflege(PeopleMixin, StatsMixin, StacksMixin, AutoStageMixin, StagedMixin, TagsMixin, UploadMixin):
     def __init__(self, settings: Settings, http: httpx.Client | None = None):
         self.settings = settings
         self.clients = {

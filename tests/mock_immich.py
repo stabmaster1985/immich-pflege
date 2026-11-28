@@ -112,10 +112,10 @@ class MockState:
         return aid
 
     def add_album(self, owner: str, name: str, asset_ids: list[str] = (),
-                  shared: dict[str, str] | None = None) -> str:
+                  shared: dict[str, str] | None = None, description: str = "") -> str:
         """``shared``: {benutzer: rolle} – Album mit anderen Benutzern teilen."""
         alid = new_id()
-        self.albums[alid] = {"id": alid, "albumName": name, "ownerId": self.user_id(owner),
+        self.albums[alid] = {"id": alid, "albumName": name, "ownerId": self.user_id(owner), "description": description,
                              "members": {self.user_id(u): r for u, r in (shared or {}).items()}}
         for aid in asset_ids:
             self.assets[aid]["_albums"].add(alid)
@@ -163,7 +163,7 @@ class MockState:
         users += [{"user": self.user_by_id(uid), "role": r} for uid, r in al.get("members", {}).items()]
         return {"id": al["id"], "albumName": al["albumName"], "assetCount": len(members),
                 "shared": bool(al.get("members")), "albumUsers": users, "hasSharedLink": False,
-                "description": "",
+                "description": al.get("description", ""),
                 "albumThumbnailAssetId": al.get("thumb") if al.get("thumb") in members else min(members, default=None), "isActivityEnabled": True,
                 "startDate": dates[0] if dates else None, "endDate": dates[-1] if dates else None,
                 "createdAt": "2024-01-01T00:00:00.000Z", "updatedAt": "2024-01-01T00:00:00.000Z"}
@@ -331,6 +331,14 @@ def create_app(state: MockState) -> FastAPI:
 
     def person_count(pid: str) -> int:
         return sum(1 for a in state.assets.values() if pid in a["_people"] and not a["isTrashed"])
+
+    @app.get("/api/assets/{asset_id}")
+    async def asset_info(asset_id: str, request: Request):
+        user = auth(request)
+        a = state.assets.get(asset_id)
+        if a is None or a["ownerId"] != user["id"]:
+            raise HTTPException(400, "Not found or no asset.read access")
+        return public(a)
 
     @app.get("/api/people")
     async def people(request: Request, withHidden: bool = False):

@@ -147,6 +147,18 @@ class Settings:
     mqtt_base_topic: str = "immich_pflege"
     mqtt_discovery_prefix: str = "homeassistant"
     mqtt_publish_interval: int = 900  # Sekunden
+    ftp_host: str = ""  # Hochladen per FTP (siehe ftpupload.py)
+    ftp_port: int = 21
+    ftp_user: str = ""
+    ftp_password: str = ""
+    ftp_tls: bool = False  # FTPS (explizit, „FTP über TLS“)
+    ftp_dir: str = "/"
+    ftp_public_url: str = ""  # wo der Zielordner im Browser erreichbar ist, z. B. https://example.de/fotos
+    upload_album: str = "📤"  # Präfix: jedes Album „📤 …“ ist ein Event mit eigenem Ordner
+    upload_format: str = "jpg"  # jpg (große Vorschau, zeigt jeder Browser) | original
+    upload_auto: bool = False  # alle paar Minuten selbst nachsehen
+    upload_remove: bool = True  # Hochgeladenes wieder aus dem Album nehmen
+    upload_notify: bool = False  # Galerie-Link per ntfy/Telegram schicken
     public_url: str = ""  # Adresse dieses Tools, z. B. http://192.168.0.114:2222 (für Home Assistant)
     data_dir: Path = Path("/data")
     rules_file: Path | None = None
@@ -268,6 +280,18 @@ class Settings:
             mqtt_discovery_prefix=pick("MQTT_DISCOVERY_PREFIX", "mqtt_discovery_prefix", "homeassistant", parse_topic),
             mqtt_publish_interval=pick("MQTT_PUBLISH_INTERVAL", "mqtt_publish_interval", 900, parse_publish_interval),
             public_url=pick("PUBLIC_URL", "public_url", "", lambda v: normalize_url(v) if str(v).strip() else ""),
+            ftp_host=pick("FTP_HOST", "ftp_host", "", parse_host),
+            ftp_port=pick("FTP_PORT", "ftp_port", 21, parse_port),
+            ftp_user=pick("FTP_USER", "ftp_user", "", lambda v: str(v).strip()),
+            ftp_password=pick("FTP_PASSWORD", "ftp_password", "", lambda v: str(v)),
+            ftp_tls=pick("FTP_TLS", "ftp_tls", False, lambda v: _bool(v, False)),
+            ftp_dir=pick("FTP_DIR", "ftp_dir", "/", parse_remote_dir),
+            ftp_public_url=pick("FTP_PUBLIC_URL", "ftp_public_url", "", parse_public_url),
+            upload_album=pick("UPLOAD_ALBUM", "upload_album", "📤", lambda v: _non_empty(v, "Anfang der Album-Namen zum Hochladen")),
+            upload_format=pick("UPLOAD_FORMAT", "upload_format", "jpg", parse_upload_format),
+            upload_auto=pick("UPLOAD_AUTO", "upload_auto", False, lambda v: _bool(v, False)),
+            upload_remove=pick("UPLOAD_REMOVE", "upload_remove", True, lambda v: _bool(v, True)),
+            upload_notify=pick("UPLOAD_NOTIFY", "upload_notify", False, lambda v: _bool(v, False)),
         )
         if "update_webhook_header" not in locked and stored.get("update_webhook_header") == "":
             update["update_webhook_header"] = ""  # bewusst leer = Webhook ohne Authentifizierung
@@ -349,6 +373,18 @@ class Settings:
             "mqtt_discovery_prefix": self.mqtt_discovery_prefix,
             "mqtt_publish_interval": self.mqtt_publish_interval,
             "public_url": self.public_url,
+            "ftp_host": self.ftp_host,
+            "ftp_port": self.ftp_port,
+            "ftp_user": self.ftp_user,
+            "ftp_password_gesetzt": bool(self.ftp_password),
+            "ftp_tls": self.ftp_tls,
+            "ftp_dir": self.ftp_dir,
+            "ftp_public_url": self.ftp_public_url,
+            "upload_album": self.upload_album,
+            "upload_format": self.upload_format,
+            "upload_auto": self.upload_auto,
+            "upload_remove": self.upload_remove,
+            "upload_notify": self.upload_notify,
         }
 
 
@@ -424,11 +460,22 @@ def update_settings(current: Settings, changes: Mapping[str, Any]) -> dict[str, 
     attempt("mqtt_discovery_prefix", parse_topic)
     attempt("mqtt_publish_interval", parse_publish_interval)
     attempt("public_url", lambda v: normalize_url(v) if str(v or "").strip() else "")
+    attempt("ftp_host", lambda v: parse_host(v) if str(v or "").strip() else "")
+    attempt("ftp_port", parse_port)
+    attempt("ftp_user", lambda v: str(v or "").strip())
+    attempt("ftp_tls", lambda v: _bool(v, False))
+    attempt("ftp_dir", parse_remote_dir)
+    attempt("ftp_public_url", parse_public_url)
+    attempt("upload_album", lambda v: _non_empty(v, "Anfang der Album-Namen zum Hochladen"))
+    attempt("upload_format", parse_upload_format)
+    attempt("upload_auto", lambda v: _bool(v, False))
+    attempt("upload_remove", lambda v: _bool(v, True))
+    attempt("upload_notify", lambda v: _bool(v, False))
     if stored.get("update_webhook_header") == "" and "update_webhook_secret" not in current.locked:
         stored.pop("update_webhook_secret", None)  # ohne Header-Name kein Header-Wert
         changes = {k: v for k, v in changes.items() if k != "update_webhook_secret"}
     for secret in ("update_github_token", "update_webhook_secret", "report_ntfy_token", "report_telegram_token",
-                   "mqtt_password"):
+                   "mqtt_password", "ftp_password"):
         # leer = unverändert, null = löschen
         if secret in changes and not blocked(secret):
             if changes[secret] is None:
@@ -540,11 +587,32 @@ def parse_min_media(value: Any) -> int:
 
 
 def parse_host(value: Any) -> str:
-    """Rechnername oder IP des MQTT-Brokers (ohne Schema und Port)."""
+    """Rechnername oder IP eines Servers (MQTT, FTP) – ohne Schema und Port."""
     v = str(value or "").strip()
-    v = re.sub(r"^(mqtts?|tcp)://", "", v).rstrip("/")
+    v = re.sub(r"^(mqtts?|tcp|ftps?|sftp)://", "", v).rstrip("/")
     if not re.match(r"^[A-Za-z0-9.\-]+$", v):
-        raise ConfigError(f"MQTT-Broker: Rechnername oder IP, z. B. 192.168.0.102 (ist: {value!r})")
+        raise ConfigError(f"Server: Rechnername oder IP, z. B. 192.168.0.102 (ist: {value!r})")
+    return v
+
+
+def parse_remote_dir(value: Any) -> str:
+    v = "/" + str(value or "").strip().strip("/")
+    if ".." in v.split("/"):
+        raise ConfigError("FTP-Ordner ohne „..“")
+    return v
+
+
+def parse_public_url(value: Any) -> str:
+    v = str(value or "").strip().rstrip("/")
+    if v and not re.match(r"^https?://[^\s/]+", v):
+        raise ConfigError(f"Web-Adresse des FTP-Ordners muss mit http:// oder https:// beginnen (ist: {value!r})")
+    return v
+
+
+def parse_upload_format(value: Any) -> str:
+    v = str(value or "").strip().lower()
+    if v not in ("jpg", "original"):
+        raise ConfigError("Format zum Hochladen: jpg oder original")
     return v
 
 
@@ -552,9 +620,9 @@ def parse_port(value: Any) -> int:
     try:
         port = int(value)
     except (TypeError, ValueError) as exc:
-        raise ConfigError(f"MQTT-Port muss eine Zahl sein (ist: {value!r})") from exc
+        raise ConfigError(f"Port muss eine Zahl sein (ist: {value!r})") from exc
     if not 1 <= port <= 65535:
-        raise ConfigError(f"MQTT-Port 1–65535 (ist: {port})")
+        raise ConfigError(f"Port 1–65535 (ist: {port})")
     return port
 
 

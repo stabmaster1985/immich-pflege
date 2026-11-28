@@ -157,7 +157,7 @@ function loadTab(tab, force = false) {
   return p;
 }
 
-const TAB_TARGET = { per: "#per-list", ovw: "#ovw-body", dup: "#dup-list", loc: "#loc-list", cln: "#cln-list", alb: "#alb-list", tags: "#tags-list", stage: "#stage-list", set: "#set-welcome" };
+const TAB_TARGET = { upl: "#upl-list", per: "#per-list", ovw: "#ovw-body", dup: "#dup-list", loc: "#loc-list", cln: "#cln-list", alb: "#alb-list", tags: "#tags-list", stage: "#stage-list", set: "#set-welcome" };
 
 async function doLoadTab(tab, force) {
   try {
@@ -169,6 +169,7 @@ async function doLoadTab(tab, force) {
     if (tab === "tags" && (force || !S.tags.loaded)) await Promise.all([loadTags(), loadSuggestions()]);
     if (tab === "stage" && (force || !S.stage.loaded)) await loadStaged();
     if (tab === "per" && (force || !S.per.loaded)) await loadPeople();
+    if (tab === "upl" && (force || !S.upl.loaded)) await loadUploads();
     if (tab === "set" && (force || !S.set.loaded)) { await loadSettings(); loadVersion(); }
     if (tab !== "set" && S.status && !S.status.bibliothek) loadStatus(false);
   } catch (e) {
@@ -229,7 +230,8 @@ const NAV = [
   { id: "alben", label: "Alben", icon: "album", views: [
     ["reisen", "Reisen", { tab: "alb", quelle: "reisen" }],
     ["ordner", "Ordner", { tab: "alb", quelle: "ordner" }],
-    ["albenpflege", "Alben aufräumen", { tab: "cln", bereich: "alben" }]] },
+    ["albenpflege", "Alben aufräumen", { tab: "cln", bereich: "alben" }],
+    ["hochladen", "Hochladen", { tab: "upl" }]] },
   { id: "stage", label: "Vorgemerkt", icon: "list", views: [["stage", "Vorgemerkt", { tab: "stage" }]] },
 ];
 const VIEWS = {};
@@ -384,6 +386,8 @@ const autoMore = new IntersectionObserver((entries) => {
 ["#dup-more", "#loc-more", "#cln-more", "#alb-more"].forEach((sel) => autoMore.observe($(sel)));
 $("#tags-reload").addEventListener("click", () => loadTab("tags", true));
 $("#per-reload").addEventListener("click", () => loadTab("per", true));
+$("#upl-reload").addEventListener("click", () => loadTab("upl", true));
+$("#set-ftp-test").addEventListener("click", (e) => testFtp(e.currentTarget));
 $("#smart-size").addEventListener("change", (e) => { try { localStorage.setItem("pflege-ki-anzahl", e.target.value); } catch (_) { /* egal */ } });
 try { const v = localStorage.getItem("pflege-ki-anzahl"); if (v) $("#smart-size").value = v; } catch (_) { /* egal */ }
 $("#smart-go").addEventListener("click", () => { const q = $("#smart-q").value.trim(); if (q) loadSmart({ suche: q }); });

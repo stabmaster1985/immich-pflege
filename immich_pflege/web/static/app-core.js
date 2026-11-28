@@ -15,6 +15,7 @@ const S = {
   alb: { quelle: "reisen", trips: [], total: 0, status: null, jahr: null, ignored: false, sel: new Set(), choice: {}, ohne: {}, open: {}, loaded: false, info: null },
   sug: { items: [], hidden: false, info: null, smart: null, cut: null, tag: "" },
   per: { loaded: false, data: null, keep: {} },
+  upl: { loaded: false, data: null, last: null },
   tags: { rules: [], sel: new Set(), loaded: false, error: null, warnings: [], items: [], fileErrors: [], users: [], yaml: "" },
   set: { data: null, loaded: false },
   stage: { entries: [], info: null, loaded: false },

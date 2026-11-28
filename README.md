@@ -9,6 +9,7 @@ Wartungstool für einen selbst gehosteten **Immich-Server (v3.x, getestet gegen 
 | **Duplikate** | Findet doppelte Medien über beide Benutzer und über Uploads und externe Bibliotheken hinweg: per Prüfsumme, Dateiname + Aufnahmezeit, Bild-Fingerabdruck (z. B. WhatsApp-Kopien) und Immichs eigener Erkennung. Jede Gruppe hat eine Art (identisch, sehr wahrscheinlich, ähnlich) und einen Behalten-Vorschlag. Nicht behaltene Kopien kommen ins Album „Duplikat-Prüfung“ oder in den Papierkorb. |
 | **Ohne Ort** | Medien ohne GPS bekommen einen Ortsvorschlag mit Sicherheit (sicher, wahrscheinlich, unsicher) aus den GPS-Fotos beider Benutzer, zusammengefasst nach Ort und Serie. **Karte** mit Vorschlag, GPS-Fotos davor/danach, Luftlinie, geschätzter Stelle unterwegs und Route; Ort per Tipp auf die Karte wählen. Für den Rest gibt es die Ortssuche von Immich. Screenshots werden ausgeblendet. |
 | **Aufräumen** | Speicherfresser (große Videos, Bildschirmaufnahmen, doppelte Live-Photo-Videos), Serienbilder (das schärfste bleibt oder alles stapeln), **Stapeln aus eigenen Alben**, **Alben aufräumen** (doppelte von beiden Benutzern zusammenführen, leere/Mini-Alben, bessere Titelbilder), sehr kurze (versehentliche) und sehr lange Videos, unstimmig gedrehte und gespiegelte Fotos, unscharfe und dunkle Fotos, falsche Aufnahmezeiten samt Kamera-Zeitversatz, verwaiste Dateien der externen Bibliothek, Papierkorb-Übersicht. |
+| **Hochladen per FTP** | Fotos und Videos aus Alben „📤 …“ (oder Alben mit „#hochladen“ in der Beschreibung) auf den eigenen FTP-Server – je Album ein Ordner mit Galerie-Seite und Links zum Weiterschicken; nur Neues wird nachgeladen. |
 | **Personen** | Unbenannte Personen mit den meisten Fotos und mit wem sie meist zusammen sind (benennen per Link in Immich), doppelt angelegte Personen zusammenführen. |
 | **Alben** | Erkennt Reisen (weg von zu Hause, beide Benutzer zusammen) und schlägt Alben vor. Vorher wird gegen alle vorhandenen Alben beider Benutzer abgeglichen: schon vorhanden, ergänzen oder neu. Neue Alben werden mit dem anderen Benutzer geteilt. Außerdem **Alben aus Ordnern** der externen Bibliothek, auf Wunsch automatisch aktuell gehalten. |
 | **Tags** | Fertige Vorschläge zum Abhaken (Länder, Kameras, Screenshots, WhatsApp) und Suche mit Immichs KI (Hund, Strand, Quittung …): erstes unpassendes Bild antippen, alles davor wird getaggt. Eigene Regeln für Sonderfälle. Tags werden nur ergänzt, nie entfernt. **Archivieren** nimmt Screenshots, WhatsApp-Bilder, Quittungen u. Ä. aus der Zeitleiste, ohne zu löschen. |
@@ -263,6 +264,10 @@ Die API-Dokumentation zum Ausprobieren liegt unter `http://<server>:2222/api/doc
 | GET | `/api/trash` | Papierkorb beider Benutzer |
 | POST | `/api/trash/restore` | Wiederherstellen: `{"ids": [...]}`, ohne = alles |
 | GET | `/api/dashboard` | Kennzahlen der Übersicht |
+| GET | `/api/upload` | Hochladen per FTP: Events (Alben „📤 …“ bzw. mit „#hochladen“) mit wartenden Medien und bisherige Durchgänge |
+| POST | `/api/upload` | Hochladen (`ordner`: nur diese Events; ohne = alle) – liefert je Event Galerie und Links |
+| DELETE | `/api/upload/{id}` | Dateien eines Durchgangs vom Server löschen |
+| POST | `/api/upload/test` | FTP-Verbindung testen (Anmelden, Ordner anlegen, Probedatei) |
 | GET | `/api/stats` | Statistik: Jahre (je Benutzer), mit `jahr` dessen Monate; Kameras, Länder, Orte, Formate, Wochentage, Stunden |
 | GET | `/api/stats/media` | Medien eines Monats (`monat=JJJJ-MM`, optional `benutzer`) |
 | GET/POST | `/api/report`, `/api/report/test` | Wochenbericht-Text bzw. Testnachricht |

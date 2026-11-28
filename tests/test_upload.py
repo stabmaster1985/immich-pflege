@@ -1,0 +1,129 @@
+"""Hochladen per FTP gegen einen echten FTP-Server (pyftpdlib) im Test."""
+
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from immich_pflege.web.app import create_app
+
+pyftpdlib = pytest.importorskip("pyftpdlib")
+from pyftpdlib.authorizers import DummyAuthorizer  # noqa: E402
+from pyftpdlib.handlers import FTPHandler  # noqa: E402
+from pyftpdlib.servers import FTPServer  # noqa: E402
+
+
+@pytest.fixture
+def ftp(tmp_path):
+    root = tmp_path / "ftp"
+    root.mkdir()
+    auth = DummyAuthorizer()
+    auth.add_user("pflege", "geheim", str(root), perm="elradfmw")
+    handler = type("H", (FTPHandler,), {"authorizer": auth, "passive_ports": None})
+    server = FTPServer(("127.0.0.1", 0), handler)
+    port = server.socket.getsockname()[1]
+    t = threading.Thread(target=server.serve_forever, kwargs={"timeout": 0.2}, daemon=True)
+    t.start()
+    yield root, port
+    server.close_all()
+
+
+@pytest.fixture
+def web(env, http, ftp):
+    root, port = ftp
+    env = {**env, "FTP_HOST": "127.0.0.1", "FTP_PORT": str(port), "FTP_USER": "pflege", "FTP_PASSWORD": "geheim",
+           "FTP_DIR": "/fotos", "FTP_PUBLIC_URL": "https://example.org/fotos"}
+    with TestClient(create_app(env, http=http, auto_scan_enabled=False)) as c:
+        c.get("/api/duplicates")  # einlesen
+        yield c
+
+
+def own(state, user):
+    return [i for i, a in state.assets.items() if state.user_by_id(a["ownerId"])["name"].lower() == user
+            and a["type"] == "IMAGE" and not a["isTrashed"]]
+
+
+def test_upload_events_to_own_folders_with_links(web, state, ftp):
+    root, _ = ftp
+    fr, ju = own(state, "frank"), own(state, "julia")
+    oma = state.add_album("frank", "📤 Geburtstag Oma", fr[:2] + ju[:1], shared={"julia": "editor"})
+    fest = state.add_album("julia", "📤 Sommerfest 2026", ju[1:2])
+    state.add_album("frank", "Urlaub", fr[2:3])  # ohne 📤: kein Event
+    v = web.get("/api/upload").json()
+    assert [e["event"] for e in v["events"]] == ["Geburtstag Oma", "Sommerfest 2026"]
+    assert [e["ordner"] for e in v["events"]] == ["Geburtstag_Oma", "Sommerfest_2026"]
+    r = web.post("/api/upload", json={}).json()["durchgaenge"]
+    assert [len(b["dateien"]) for b in r] == [3, 1] and not any(b["fehler"] for b in r)
+    folder = root / "fotos" / "Geburtstag_Oma"
+    names = sorted(p.name for p in folder.iterdir())
+    assert "index.html" in names and "links.txt" in names and len(names) == 5
+    b = r[0]
+    assert b["galerie"] == "https://example.org/fotos/Geburtstag_Oma/index.html"
+    assert all(f["url"].startswith("https://example.org/fotos/Geburtstag_Oma/") for f in b["dateien"])
+    assert (folder / "links.txt").read_text().split() == [f["url"] for f in b["dateien"]]
+    assert (root / "fotos" / "Sommerfest_2026" / "index.html").exists()
+    assert state.asset_ids_in_album(oma) == set() and state.asset_ids_in_album(fest) == set()
+    assert web.get("/api/history").json()["eintraege"][0]["titel"].startswith("📤 Sommerfest 2026: 1 hochgeladen")
+    assert web.post("/api/upload", json={}).status_code == 400  # nichts mehr da
+    # später mehr ins selbe Album: selber Ordner, Galerie zeigt alle, Link bleibt gleich
+    state.assets[fr[3]]["_albums"].add(oma)
+    b2 = web.post("/api/upload", json={"ordner": ["Geburtstag_Oma"]}).json()["durchgaenge"][0]
+    assert b2["galerie"] == b["galerie"] and len(b2["dateien"]) == 1
+    assert len((folder / "links.txt").read_text().split()) == 4
+    # einen Durchgang löschen: Galerie bleibt für den Rest
+    web.delete(f"/api/upload/{b2['id']}")
+    assert len((folder / "links.txt").read_text().split()) == 3 and folder.exists()
+    web.delete(f"/api/upload/{b['id']}")
+    assert not folder.exists()
+
+
+def test_upload_videos_and_original(web, state, ftp):
+    root, _ = ftp
+    web.put("/api/settings", json={"upload_format": "original", "upload_remove": False})
+    vid = state.add_asset("frank", "VID_0001.MOV", "2026-07-01T10:00:00.000Z", type="VIDEO", duration="0:00:12.000")
+    pic = own(state, "frank")[0]
+    album = state.add_album("frank", "📤 Video-Test", [vid, pic])
+    web.post("/api/scan", json={"wait": True})
+    b = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    names = {f["name"]: f for f in b["dateien"]}
+    assert "VID_0001.mov" in names and names["VID_0001.mov"]["bild"] is False
+    folder = root / "fotos" / "Video-Test"
+    assert (folder / "VID_0001.mov").read_bytes() == b"ORIGINAL"
+    assert '<video src="VID_0001.mov"' in (folder / "index.html").read_text()
+    assert state.asset_ids_in_album(album) == {vid, pic}  # nicht herausgenommen
+    t = web.post("/api/upload/test", json={}).json()
+    assert t["ok"] and t["beispiel_link"].startswith("https://example.org/fotos/")
+    bad = web.post("/api/upload/test", json={"ftp_password": "falsch"})
+    assert bad.status_code == 400 and "FTP" in bad.json()["fehler"]
+    assert "geheim" not in web.get("/api/settings").text
+
+
+def test_safe_names():
+    from immich_pflege.ftpupload import safe_name
+    taken = set()
+    assert safe_name("IMG 1234 (1).HEIC", taken) == "IMG_1234_1.heic"
+    assert safe_name("IMG 1234 (1).heic", taken) == "IMG_1234_1-2.heic"
+    assert safe_name("../../etc/passwd", taken) == "passwd"
+    assert safe_name("..\\x\\Bild.JPG", taken) == "Bild.jpg"
+    from immich_pflege.ftpupload import folder_name
+    assert folder_name("Geburtstag Oma 2026") == "Geburtstag_Oma_2026" and folder_name("  ") == "Hochladen"
+    assert folder_name("Köln/../x") == "Köln_.._x"
+
+
+def test_marked_album_keeps_content_and_uploads_only_new(web, state, ftp):
+    root, _ = ftp
+    fr = own(state, "frank")
+    album = state.add_album("frank", "Geburtstag Oma", fr[:2], description="Schöner Tag #Hochladen")
+    state.add_album("frank", "Anderes", fr[2:3], description="kein Merkmal")
+    v = web.get("/api/upload").json()
+    assert [(e["event"], len(e["medien"])) for e in v["events"]] == [("Geburtstag Oma", 2)]
+    b = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    assert b["galerie"] == "https://example.org/fotos/Geburtstag_Oma/index.html"
+    assert state.asset_ids_in_album(album) == set(fr[:2])  # bleibt im Album
+    ev = web.get("/api/upload").json()["events"][0]
+    assert ev["medien"] == [] and ev["schon_oben"] == 2  # nichts doppelt
+    state.assets[fr[3]]["_albums"].add(album)
+    b2 = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    assert [f["asset"] for f in b2["dateien"]] == [fr[3]]
+    assert len((root / "fotos" / "Geburtstag_Oma" / "links.txt").read_text().split()) == 3

@@ -644,3 +644,8 @@ dialog.review[open] { display: flex; flex-direction: column; }
 .selftest-tbl td:first-child { width: 1.4em; font-weight: 700; }
 .banner.ok { background: color-mix(in srgb, var(--keep) 14%, transparent); }
 .selftest ul { list-style: none; padding-left: 4px; }
+/* Hochladen */
+.upl-links textarea { width: 100%; min-height: 4em; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 6px; }
+.upl-batch summary { margin: 0; }
+.upl-batch.gone { opacity: .6; }
+.upl-done { border-color: var(--keep); }

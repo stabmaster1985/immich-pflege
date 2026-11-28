@@ -37,6 +37,7 @@ NOT_UNDOABLE = {
     "ort": "Immich kann Koordinaten nur ändern, nicht entfernen – bei Bedarf einen anderen Ort setzen.",
     "papierkorb": "Wieder löschen geht über Duplikate oder Aufräumen.",
     "personen": "Zusammengeführte Personen kann Immich nicht wieder trennen.",
+    "upload": "Vom Server löschen geht unter Alben → Hochladen.",
 }
 
 

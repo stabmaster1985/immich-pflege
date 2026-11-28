@@ -78,3 +78,25 @@ Mit **neue Dateien aus dem Ordner automatisch hinzufügen** hält das Tool das A
 - Ausflüge unter der Mindestzahl an Medien erscheinen nicht. Die Schwelle lässt sich unter ⚙ Einstellungen → Albumvorschläge senken.
 - Ein Umzug: Der frühere Wohnort gilt nur dann als Zuhause, wenn ihr dort mindestens halb so viele Aufnahmetage habt wie am jetzigen. Sonst erscheinen alte Fotos von dort als „Reise“, die blendest du mit **Kein Album** aus.
 - Nach einer Änderung in Immich (z. B. Album von Hand angelegt) erst **Neu einlesen**, dann sieht das Tool sie.
+
+## Hochladen per FTP (Links zum Weiterschicken)
+
+Unter **Alben → Hochladen** lädt das Tool Fotos und Videos aus Immich auf deinen eigenen FTP-Server – je **Event** in einen eigenen Ordner, mit einer **Galerie-Seite** und einer Liste aller Links.
+
+**Auswählen in Immich** (App oder Web), zwei Wege:
+
+1. **Album „📤 …“ anlegen**, z. B. „📤 Geburtstag Oma“, und Fotos/Videos hineinlegen. Nach dem Hochladen kommen sie wieder heraus (abschaltbar).
+2. **Bestehendes Album markieren:** „#hochladen“ in die **Album-Beschreibung** schreiben. Das Album bleibt, wie es ist. Das Tool merkt sich, was schon oben ist, und lädt beim nächsten Mal nur neu hinzugekommene nach.
+
+Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
+
+**Auf dem Server** entsteht je Album ein Ordner, z. B. `/fotos/Geburtstag_Oma/`, mit den Dateien, `index.html` (Galerie: Bilder als Kacheln, Videos abspielbar) und `links.txt`. Kommen später Fotos dazu, landen sie im selben Ordner und die Galerie wächst mit – der Galerie-Link bleibt gleich.
+
+**Nach dem Hochladen** stehen die Links da: **Galerie-Link kopieren** (ein Link für alles), **Alle Links kopieren** oder **Teilen …** (Handy). Unter **Bisher hochgeladen** findest du frühere Durchgänge wieder; **Diese Dateien vom Server löschen** entfernt sie (die Galerie wird für den Rest neu geschrieben).
+
+**Format:** Fotos standardmäßig als **JPG/WebP** (große Vorschau aus Immich, zeigt jeder Browser – HEIC und RAW könnte kaum jemand öffnen), wahlweise im **Original**. Videos gehen immer im Original.
+
+**Einrichten:** ⚙ Einstellungen → **Hochladen per FTP**: Server, Port, Benutzer, Passwort, ggf. **FTPS**, Ordner auf dem Server und die **Web-Adresse dieses Ordners** (unter der dein Webserver ihn zeigt – daraus werden die Links). **FTP testen** meldet sich an, legt den Ordner an und schreibt eine Probedatei. Auf Wunsch lädt das Tool **automatisch** hoch (alle 5 Minuten) und schickt den Galerie-Link per **ntfy/Telegram** (Kanal wie beim Wochenbericht).
+
+Wer einen Link kennt, kann die Bilder sehen – die Ordnernamen sind nicht geheim. Schütze den Ordner bei Bedarf auf dem Webserver (z. B. mit Passwort).
+

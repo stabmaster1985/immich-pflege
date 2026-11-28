@@ -101,6 +101,17 @@
       <button id="alb-more" class="btn more" type="button" hidden>Weitere anzeigen</button>
     </section>
 
+    <section id="tab-upl" class="tab" role="tabpanel" hidden>
+      <div class="toolbar">
+        <span id="upl-summary" class="muted"></span>
+        <span class="row-gap">
+          <button id="upl-reload" class="btn small" type="button" aria-label="Neu laden" title="Neu laden">↻</button>
+          <button type="button" class="btn small help-btn" data-help="alben" aria-label="Hilfe">?</button>
+        </span>
+      </div>
+      <div id="upl-list"></div>
+    </section>
+
     <section id="tab-per" class="tab" role="tabpanel" hidden>
       <div class="toolbar">
         <span id="per-summary" class="muted"></span>
@@ -315,6 +326,33 @@
             <div class="row-gap"><label class="field">Uhrzeit <input type="time" id="set-mem-time" step="60"></label>
               <button type="button" id="set-mem-test" class="btn small">Heute testen</button></div>
           </div>
+        </fieldset>
+        <fieldset class="card">
+          <legend>Hochladen per FTP</legend>
+          <small>Fotos und Videos aus Alben wie „📤 Geburtstag Oma“ lädt das Tool auf deinen FTP-Server – je Album ein eigener Ordner mit Galerie-Seite und Links zum Weiterschicken (Alben → Hochladen).</small>
+          <div class="two">
+            <label class="f">FTP-Server <input type="text" id="set-ftp-host" autocapitalize="off" spellcheck="false" placeholder="ftp.example.de"></label>
+            <label class="f">Port <input type="number" id="set-ftp-port" min="1" max="65535" inputmode="numeric"></label>
+          </div>
+          <div class="two">
+            <label class="f">Benutzer <input type="text" id="set-ftp-user" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+            <label class="f">Passwort <input type="password" id="set-ftp-pass" autocomplete="off"></label>
+          </div>
+          <label class="toggle"><input type="checkbox" id="set-ftp-tls"> Verschlüsselt (FTPS / „FTP über TLS“)</label>
+          <label class="f">Ordner auf dem Server <small>je Durchgang entsteht darin ein Unterordner mit Datum und Uhrzeit</small>
+            <input type="text" id="set-ftp-dir" autocapitalize="off" spellcheck="false" placeholder="/fotos"></label>
+          <label class="f">Web-Adresse dieses Ordners <small>unter der ihn der Browser erreicht – daraus werden die Links</small>
+            <input type="url" id="set-ftp-url" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://example.de/fotos"></label>
+          <div class="two">
+            <label class="f">Alben, deren Name so beginnt <small>oder „#hochladen“ in der Beschreibung</small><input type="text" id="set-upl-album"></label>
+            <label class="f">Format
+              <select id="set-upl-format"><option value="jpg">JPG/WebP – zeigt jeder Browser (große Vorschau aus Immich)</option><option value="original">Original (HEIC/RAW wie aufgenommen)</option></select></label>
+          </div>
+          <label class="toggle"><input type="checkbox" id="set-upl-remove"> Danach aus dem „📤 …“-Album nehmen (markierte Alben bleiben immer, wie sie sind)</label>
+          <label class="toggle"><input type="checkbox" id="set-upl-auto"> Automatisch hochladen (alle 5 Minuten ins Album schauen)</label>
+          <label class="toggle"><input type="checkbox" id="set-upl-notify"> Galerie-Link danach per ntfy/Telegram schicken (Kanal wie Wochenbericht)</label>
+          <div class="row-gap"><button type="button" id="set-ftp-test" class="btn small">FTP testen</button>
+            <small id="set-ftp-info" class="muted"></small></div>
         </fieldset>
         <fieldset class="card">
           <legend>Home Assistant (MQTT)</legend>
@@ -535,6 +573,7 @@
   <script src="static/app-start.js"></script>
   <script src="static/app-stage.js"></script>
   <script src="static/app-settings.js"></script>
+  <script src="static/app-upload.js"></script>
   <script src="static/app-shell.js"></script>
 </body>
 </html>

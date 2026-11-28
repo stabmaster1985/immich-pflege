@@ -323,6 +323,22 @@ class ImmichClient:
         """Der benutzte API-Key mit Name und Rechten (``permissions``, „all“ = alles)."""
         return self.request("GET", "/api-keys/me") or {}
 
+    def download_original(self, asset_id: str, target) -> int:
+        """Originaldatei gestreamt in ``target`` schreiben (auch große Videos, ohne alles im Speicher)."""
+        n = 0
+        try:
+            with self._http.stream("GET", f"{self.api_url}/assets/{asset_id}/original", headers={"x-api-key": self._key}) as resp:
+                if resp.status_code >= 400:
+                    resp.read()
+                    raise ImmichError(f"Original {asset_id}: HTTP {resp.status_code} {_error_text(resp)}", resp.status_code)
+                with open(target, "wb") as fh:
+                    for chunk in resp.iter_bytes():
+                        fh.write(chunk)
+                        n += len(chunk)
+        except httpx.HTTPError as exc:
+            raise ImmichError(f"Immich nicht erreichbar: {exc}") from exc
+        return n
+
     def asset_job(self, ids: list[str], name: str) -> None:
         """Immich-Auftrag für einzelne Medien, z. B. ``regenerate-thumbnail``."""
         self.request("POST", "/assets/jobs", json={"assetIds": ids, "name": name})

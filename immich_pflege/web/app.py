@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 HELP = Path(__file__).parent.parent / "hilfe"
 HELP_TOPICS = ("duplikate", "ohne-ort", "aufraeumen", "alben", "tags", "personen", "vorgemerkt", "einstellungen")
+UPLOAD_EVERY_S = 300  # automatisch hochladen: so oft ins Album schauen
 SLOW_REQUEST_S = 2.0  # langsamere API-Aufrufe landen im Log
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 OPEN_PATHS = {"/healthz", "/login", "/api/login", "/api/logout", "/favicon.ico", "/sw.js"}
@@ -96,6 +97,10 @@ class PeopleMergeItem(BaseModel):
 
 class PeopleMerge(BaseModel):
     eintraege: list[PeopleMergeItem] = Field(min_length=1)
+
+
+class UploadRequest(BaseModel):
+    ordner: Optional[list[str]] = None  # nur diese Events (Ordnernamen); ohne = alle
 
 
 class IdList(BaseModel):
@@ -854,6 +859,57 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
         return svc().stage_albums([t.model_dump(exclude_unset=True) for t in body.trips])
 
     # ------------------------------------------------- Übersicht, Papierkorb
+    # ------------------------------------------------- Hochladen per FTP
+    def notify_upload(batches: list[dict[str, Any]]) -> None:
+        """Galerie-Links per ntfy/Telegram (wenn eingeschaltet) – ein Fehler dabei stört das Hochladen nicht."""
+        if not batches or not svc().settings.upload_notify or svc().settings.report_channel == "aus":
+            return
+        for b in batches:
+            n = len(b["dateien"])
+            text = f"{b['event']}: {n} {'Datei' if n == 1 else 'Dateien'} hochgeladen." + (f"\n{b['galerie']}" if b["galerie"] else "")
+            try:
+                app.state.reporter._post("📤 Hochgeladen", text, click=b["galerie"], link=b["galerie"])
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Hochlade-Nachricht nicht gesendet: %s", exc)
+
+    def upload_tick() -> None:
+        """Automatisch: alle paar Minuten ins Hochlade-Album schauen."""
+        service = svc()
+        if not (service.settings.upload_auto and service.settings.ftp_host and service.clients):
+            return
+        now = time.monotonic()
+        if now - app.state.upload_checked < UPLOAD_EVERY_S:
+            return
+        app.state.upload_checked = now
+        try:
+            notify_upload(service.upload_now(source="automatisch"))
+        except (ActionError, ImmichError) as exc:
+            log.warning("Automatisch hochladen: %s", exc)
+
+    app.state.upload_checked = 0.0
+    app.state.auto_scan.jobs.append(upload_tick)
+
+    @app.get("/api/upload")
+    def upload_view():
+        return svc().upload_view()
+
+    @app.post("/api/upload")
+    def upload_now(body: Optional[UploadRequest] = None):
+        batches = svc().upload_now((body or UploadRequest()).ordner)
+        if not batches:
+            raise ActionError(f"Nichts hochzuladen – keine Medien in Alben, die mit „{svc().settings.upload_album}“ beginnen")
+        notify_upload(batches)
+        return {"durchgaenge": batches}
+
+    @app.delete("/api/upload/{batch_id}")
+    def upload_delete(batch_id: str):
+        return svc().delete_upload(batch_id)
+
+    @app.post("/api/upload/test")
+    def upload_test(body: dict[str, Any] = Body(default_factory=dict)):
+        allowed = {"ftp_host", "ftp_port", "ftp_user", "ftp_password", "ftp_tls", "ftp_dir", "ftp_public_url"}
+        return svc().test_upload({k: v for k, v in body.items() if k in allowed and v not in (None, "")})
+
     @app.get("/api/people")
     def people():
         return svc().people_view()
