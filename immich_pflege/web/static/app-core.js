@@ -90,7 +90,12 @@ function fmtDay(day) {
 function fmtTaken(s) { return s ? s.slice(8, 10) + "." + s.slice(5, 7) + "." + s.slice(0, 4) + " " + s.slice(11, 16) : "ohne Datum"; }
 function fmtTime(s) { return s ? s.slice(11, 16) : ""; }
 function n(count, one, many) { return `${count} ${count === 1 ? one : many}`; }
-function fmtSize(b) { return b ? (b / 1048576).toFixed(1).replace(".", ",") + " MB" : ""; }
+function fmtSize(b) {
+  if (!b) return "";
+  if (b < 1048576) return Math.max(1, Math.round(b / 1024)) + " KB";
+  if (b >= 1073741824) return (b / 1073741824).toFixed(1).replace(".", ",") + " GB";
+  return (b / 1048576).toFixed(1).replace(".", ",") + " MB";
+}
 function fmtBig(b) {
   if (!b) return "0 MB";
   if (b >= 1099511627776) return (b / 1099511627776).toFixed(2).replace(".", ",") + " TB";

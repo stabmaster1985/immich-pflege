@@ -101,6 +101,7 @@ class PeopleMerge(BaseModel):
 
 class UploadRequest(BaseModel):
     ordner: Optional[list[str]] = None  # nur diese Events (Ordnernamen); ohne = alle
+    warten: bool = False  # true: erst antworten, wenn alles oben ist (n8n); sonst im Hintergrund
 
 
 class IdList(BaseModel):
@@ -895,11 +896,22 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
 
     @app.post("/api/upload")
     def upload_now(body: Optional[UploadRequest] = None):
-        batches = svc().upload_now((body or UploadRequest()).ordner)
+        body = body or UploadRequest()
+        if not body.warten:
+            return {"fortschritt": svc().upload_start(body.ordner, on_done=notify_upload)}
+        batches = svc().upload_now(body.ordner)
         if not batches:
             raise ActionError(f"Nichts hochzuladen – keine Medien in Alben, die mit „{svc().settings.upload_album}“ beginnen")
         notify_upload(batches)
         return {"durchgaenge": batches}
+
+    @app.get("/api/upload/status")
+    def upload_status():
+        return svc().upload_progress()
+
+    @app.post("/api/upload/abbrechen")
+    def upload_cancel():
+        return svc().upload_cancel()
 
     @app.delete("/api/upload/{batch_id}")
     def upload_delete(batch_id: str):

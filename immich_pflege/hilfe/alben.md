@@ -92,6 +92,8 @@ Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
 
 **Auf dem Server** entsteht je Album ein Ordner, z. B. `/fotos/Geburtstag_Oma/`, mit den Dateien, `index.html` (Galerie: Bilder als Kacheln, Videos abspielbar) und `links.txt`. Kommen später Fotos dazu, landen sie im selben Ordner und die Galerie wächst mit – der Galerie-Link bleibt gleich.
 
+**Während des Hochladens** zeigt eine Karte den Fortschritt: wie viele Medien schon oben sind, die aktuelle Datei, das Tempo und die **geschätzte Restzeit** (nach Dateigröße gerechnet, ein großes Video zählt also mehr als ein Foto). Vorher nennt die Rückfrage die ungefähre Datenmenge. Das Hochladen läuft **auf dem Server** – du kannst die Seite schließen; oben neben dem Stand zeigt „📤 5/12“, dass noch hochgeladen wird. **Abbrechen** hört nach der aktuellen Datei auf; was schon oben ist, bleibt samt Galerie, der Rest wartet im Album.
+
 **Nach dem Hochladen** stehen die Links da: **Galerie-Link kopieren** (ein Link für alles), **Alle Links kopieren** oder **Teilen …** (Handy). Unter **Bisher hochgeladen** findest du frühere Durchgänge wieder; **Diese Dateien vom Server löschen** entfernt sie (die Galerie wird für den Rest neu geschrieben).
 
 **Format:** Fotos standardmäßig als **JPG/WebP** (große Vorschau aus Immich, zeigt jeder Browser – HEIC und RAW könnte kaum jemand öffnen), wahlweise im **Original**. Videos gehen immer im Original.

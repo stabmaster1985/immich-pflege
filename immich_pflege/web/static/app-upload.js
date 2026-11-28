@@ -6,7 +6,75 @@ async function loadUploads() {
   $("#upl-list").replaceChildren(h("p", { class: "empty" }, "Schaue ins Album …"));
   S.upl.data = await api("api/upload");
   S.upl.loaded = true;
+  S.upl.prog = S.upl.data.fortschritt;
   renderUploads();
+  if (S.upl.prog && S.upl.prog.laeuft) pollUpload();
+}
+
+// ---- Fortschritt: das Hochladen läuft auf dem Server weiter, auch wenn die Seite zu ist
+let uplTimer = null;
+
+function fmtDur(sec) {
+  if (sec == null) return "";
+  if (sec < 60) return `${Math.max(1, Math.round(sec / 5) * 5)} s`;
+  if (sec < 3600) return `${Math.round(sec / 60)} Min`;
+  return `${Math.floor(sec / 3600)} Std ${Math.round((sec % 3600) / 60)} Min`;
+}
+
+function progressCard(p) {
+  const pct = p.medien_gesamt ? Math.round((p.fertig / p.medien_gesamt) * 100) : 0;
+  const file = p.datei ? `${p.datei}` + (p.schritt === "hochladen" && p.groesse ? ` – ${fmtSize(p.gesendet)} von ${fmtSize(p.groesse)}` : ` – ${p.schritt || ""}`) : "";
+  return h("article", { class: "card upl-progress", id: "upl-progress" },
+    h("h2", {}, p.abbrechen ? "Wird abgebrochen …" : "Lädt hoch …"),
+    h("p", {}, `${p.fertig} von ${n(p.medien_gesamt, "Medium", "Medien")}`
+      + (p.events_gesamt > 1 ? ` · Event ${p.event_nr} von ${p.events_gesamt}` : "") + (p.event ? ` · „${p.event}“` : "")
+      + (p.fehlgeschlagen ? ` · ${p.fehlgeschlagen} fehlgeschlagen` : "")),
+    h("progress", { max: 100, value: pct }),
+    h("p", { class: "small upl-eta" }, p.rest_s != null ? `Noch ca. ${fmtDur(p.rest_s)}` : "Restzeit wird berechnet …",
+      p.tempo ? ` · ${fmtSize(p.tempo)}/s` : "", p.uebertragen ? ` · ${fmtSize(p.uebertragen)} übertragen` : "",
+      p.dauer_s ? ` · läuft seit ${fmtDur(p.dauer_s)}` : ""),
+    h("p", { class: "muted small" }, file || "\u00a0"),
+    h("p", { class: "muted small" }, (p.quelle === "automatisch" ? "Automatischer Durchgang. " : "")
+      + "Läuft auf dem Server – du kannst die Seite schließen, die Links stehen danach unter „Bisher hochgeladen“."),
+    p.abbrechen ? null : h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn small", onclick: (e) => cancelUpload(e.currentTarget) }, "Abbrechen")));
+}
+
+function uploadPill(p) {
+  let pill = $("#upl-pill");
+  if (!p || !p.laeuft) { if (pill) pill.remove(); return; }
+  if (!pill) {
+    pill = h("button", { type: "button", id: "upl-pill", class: "btn small upl-pill", title: "Zum Hochladen", onclick: () => go("hochladen") });
+    $("#status").after(pill);
+  }
+  pill.textContent = `📤 ${p.fertig}/${p.medien_gesamt}`;
+}
+
+async function pollUpload() {
+  clearTimeout(uplTimer);
+  let p;
+  try { p = await api("api/upload/status"); } catch (_) { uplTimer = setTimeout(pollUpload, 5000); return; }
+  const was = S.upl.prog && S.upl.prog.laeuft;
+  S.upl.prog = p;
+  uploadPill(p);
+  const card = $("#upl-progress");
+  if (p.laeuft) {
+    if (card) card.replaceWith(progressCard(p));
+    else if (S.upl.loaded && S.upl.data) renderUploads();
+    uplTimer = setTimeout(pollUpload, 1500);
+    return;
+  }
+  if (!was) return;
+  const files = (p.durchgaenge || []).reduce((a, b) => a + b.dateien.length, 0);
+  if (p.fehler) toast(`Hochladen fehlgeschlagen: ${p.fehler}`, true);
+  else toast((p.abgebrochen ? "Abgebrochen – " : "") + `${n(files, "Datei", "Dateien")} hochgeladen`);
+  S.upl.last = p.durchgaenge || [];
+  if (S.upl.loaded) await loadUploads();
+}
+
+async function cancelUpload(btn) {
+  busy(btn, true);
+  try { S.upl.prog = await api("api/upload/abbrechen", { method: "POST" }); } catch (e) { toast(e.message, true); }
+  pollUpload();
 }
 
 // Kopieren geht im Browser nur über HTTPS direkt – im Heimnetz (HTTP) über ein unsichtbares Textfeld
@@ -45,6 +113,11 @@ function renderUploads() {
   $("#upl-summary").textContent = `${n(r.events.length, "Event", "Events")} · ${n(waiting, "Medium wartet", "Medien warten")}`
     + (r.automatisch ? " · lädt automatisch hoch" : "");
   const parts = [];
+  const running = !!(S.upl.prog && S.upl.prog.laeuft);
+  if (running) parts.push(progressCard(S.upl.prog));
+  else if (S.upl.prog && S.upl.prog.fehler && !S.upl.last) {
+    parts.push(h("div", { class: "banner warn" }, `Letzter Durchgang (${fmtDateTime(S.upl.prog.start)}) fehlgeschlagen: ${S.upl.prog.fehler}`));
+  }
   if (!r.eingerichtet) {
     parts.push(h("div", { class: "banner warn" }, "Noch kein FTP-Server eingetragen. ",
       h("button", { type: "button", class: "btn small", onclick: () => go("set") }, "Zu den Einstellungen")));
@@ -63,7 +136,7 @@ function renderUploads() {
   }
   const open = r.events.filter((e) => e.medien.length);
   if (open.length > 1) {
-    parts.push(h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn primary", disabled: !r.eingerichtet,
+    parts.push(h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn primary", disabled: !r.eingerichtet || running,
       onclick: (e) => uploadNow(null, e.currentTarget) }, `Alle hochladen (${n(open.length, "Event", "Events")}, ${waiting})`)));
   }
   for (const ev of r.events) {
@@ -78,7 +151,7 @@ function renderUploads() {
       ev.medien.length ? strip : null,
       ev.medien.length > 30 ? h("p", { class: "muted small" }, `… und ${ev.medien.length - 30} weitere`) : null,
       h("div", { class: "row-gap" },
-        ev.medien.length ? h("button", { type: "button", class: "btn small primary", disabled: !r.eingerichtet,
+        ev.medien.length ? h("button", { type: "button", class: "btn small primary", disabled: !r.eingerichtet || running,
           onclick: (e) => uploadNow(ev, e.currentTarget) }, `Hochladen (${ev.medien.length})`) : null,
         ev.galerie ? h("a", { href: ev.galerie, target: "_blank", rel: "noopener", class: "small" }, "Galerie ↗") : null,
         ev.galerie ? h("button", { type: "button", class: "btn small", onclick: () => copyText(ev.galerie, "Galerie-Link") }, "Galerie-Link kopieren") : null)));
@@ -98,19 +171,26 @@ async function uploadNow(ev, btn) {
   const r = S.upl.data;
   const events = ev ? [ev] : r.events.filter((e) => e.medien.length);
   const count = events.reduce((a, e) => a + e.medien.length, 0);
+  const all = events.flatMap((e) => e.medien);
+  const vidBytes = all.filter((m) => m.typ === "video").reduce((a, m) => a + (m.groesse || 0), 0);
+  const picBytes = all.filter((m) => m.typ !== "video").reduce((a, m) => a + (m.groesse || 0), 0);
+  // Fotos als JPG: Immichs große Vorschau – meist deutlich kleiner als das Original (grob ein Drittel)
+  const estimate = vidBytes + (r.format === "jpg" ? picBytes / 3 : picBytes);
   const ok = await confirmDialog({ title: ev ? `„${ev.event}“ hochladen?` : "Alle Events hochladen?", okLabel: "Hochladen",
     body: [h("p", {}, `${n(count, "Medium wird", "Medien werden")} auf deinen FTP-Server geladen (Fotos ${r.format === "jpg" ? "als JPG" : "im Original"}, Videos im Original)`
       + (ev ? ` – in den Ordner „${ev.ordner}“.` : ` – je Event in einen eigenen Ordner.`)),
+    estimate ? h("p", {}, `Ungefähr ${fmtSize(estimate)}` + (vidBytes ? `, davon Videos ${fmtSize(vidBytes)}` : "")
+      + ". Wie lange es dauert, hängt vom Upload deines Internetanschlusses ab – die Restzeit siehst du beim Hochladen.") : null,
     h("p", { class: "muted" }, "Wer einen Link hat, kann die Bilder sehen. Löschen geht später hier unter „Bisher hochgeladen“.")] });
   if (!ok) return;
   busy(btn, true);
-  btn.textContent = "Lädt hoch …";
   try {
     const res = await api("api/upload", { method: "POST", body: ev ? { ordner: [ev.ordner] } : {} });
-    S.upl.last = res.durchgaenge;
-    toast(`${n(res.durchgaenge.reduce((a, b) => a + b.dateien.length, 0), "Datei", "Dateien")} hochgeladen`);
-    await loadUploads();
+    S.upl.prog = res.fortschritt;
+    S.upl.last = null;
+    renderUploads();
     window.scrollTo(0, 0);
+    pollUpload();
   } catch (e) { toast(e.message, true); busy(btn, false); }
 }
 
@@ -126,3 +206,6 @@ async function deleteUpload(b, btn) {
     await loadUploads();
   } catch (e) { toast(e.message, true); busy(btn, false); }
 }
+
+// Beim Öffnen der Seite nachsehen, ob gerade (z. B. automatisch) hochgeladen wird
+setTimeout(() => pollUpload(), 1500);

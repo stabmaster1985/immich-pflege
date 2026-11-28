@@ -649,3 +649,6 @@ dialog.review[open] { display: flex; flex-direction: column; }
 .upl-batch summary { margin: 0; }
 .upl-batch.gone { opacity: .6; }
 .upl-done { border-color: var(--keep); }
+.upl-progress { border-color: var(--accent); }
+.upl-progress progress { height: 10px; }
+.upl-pill { margin-left: 8px; padding: 2px 8px; font-size: 12px; }

@@ -53,7 +53,7 @@ def test_upload_events_to_own_folders_with_links(web, state, ftp):
     v = web.get("/api/upload").json()
     assert [e["event"] for e in v["events"]] == ["Geburtstag Oma", "Sommerfest 2026"]
     assert [e["ordner"] for e in v["events"]] == ["Geburtstag_Oma", "Sommerfest_2026"]
-    r = web.post("/api/upload", json={}).json()["durchgaenge"]
+    r = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"]
     assert [len(b["dateien"]) for b in r] == [3, 1] and not any(b["fehler"] for b in r)
     folder = root / "fotos" / "Geburtstag_Oma"
     names = sorted(p.name for p in folder.iterdir())
@@ -65,10 +65,10 @@ def test_upload_events_to_own_folders_with_links(web, state, ftp):
     assert (root / "fotos" / "Sommerfest_2026" / "index.html").exists()
     assert state.asset_ids_in_album(oma) == set() and state.asset_ids_in_album(fest) == set()
     assert web.get("/api/history").json()["eintraege"][0]["titel"].startswith("📤 Sommerfest 2026: 1 hochgeladen")
-    assert web.post("/api/upload", json={}).status_code == 400  # nichts mehr da
+    assert web.post("/api/upload", json={"warten": True}).status_code == 400  # nichts mehr da
     # später mehr ins selbe Album: selber Ordner, Galerie zeigt alle, Link bleibt gleich
     state.assets[fr[3]]["_albums"].add(oma)
-    b2 = web.post("/api/upload", json={"ordner": ["Geburtstag_Oma"]}).json()["durchgaenge"][0]
+    b2 = web.post("/api/upload", json={"ordner": ["Geburtstag_Oma"], "warten": True}).json()["durchgaenge"][0]
     assert b2["galerie"] == b["galerie"] and len(b2["dateien"]) == 1
     assert len((folder / "links.txt").read_text().split()) == 4
     # einen Durchgang löschen: Galerie bleibt für den Rest
@@ -85,7 +85,7 @@ def test_upload_videos_and_original(web, state, ftp):
     pic = own(state, "frank")[0]
     album = state.add_album("frank", "📤 Video-Test", [vid, pic])
     web.post("/api/scan", json={"wait": True})
-    b = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
     names = {f["name"]: f for f in b["dateien"]}
     assert "VID_0001.mov" in names and names["VID_0001.mov"]["bild"] is False
     folder = root / "fotos" / "Video-Test"
@@ -118,12 +118,59 @@ def test_marked_album_keeps_content_and_uploads_only_new(web, state, ftp):
     state.add_album("frank", "Anderes", fr[2:3], description="kein Merkmal")
     v = web.get("/api/upload").json()
     assert [(e["event"], len(e["medien"])) for e in v["events"]] == [("Geburtstag Oma", 2)]
-    b = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
     assert b["galerie"] == "https://example.org/fotos/Geburtstag_Oma/index.html"
     assert state.asset_ids_in_album(album) == set(fr[:2])  # bleibt im Album
     ev = web.get("/api/upload").json()["events"][0]
     assert ev["medien"] == [] and ev["schon_oben"] == 2  # nichts doppelt
     state.assets[fr[3]]["_albums"].add(album)
-    b2 = web.post("/api/upload", json={}).json()["durchgaenge"][0]
+    b2 = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
     assert [f["asset"] for f in b2["dateien"]] == [fr[3]]
     assert len((root / "fotos" / "Geburtstag_Oma" / "links.txt").read_text().split()) == 3
+
+
+def wait_done(web, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        p = web.get("/api/upload/status").json()
+        if not p["laeuft"]:
+            return p
+        time.sleep(0.05)
+    raise AssertionError("Hochladen wurde nicht fertig")
+
+
+def test_upload_in_background_with_progress_and_cancel(web, state, ftp, monkeypatch):
+    root, _ = ftp
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Hintergrund", fr[:3])
+    r = web.post("/api/upload", json={}).json()["fortschritt"]  # antwortet sofort
+    assert r["laeuft"] and r["medien_gesamt"] == 3 and r["events_gesamt"] == 1
+    assert web.post("/api/upload", json={}).status_code == 400  # nicht doppelt
+    p = wait_done(web)
+    assert p["fertig"] == 3 and p["fehler"] is None and not p["abgebrochen"] and p["bytes_gesamt"] > 0
+    assert p["durchgaenge"][0]["galerie"].endswith("/Hintergrund/index.html")
+    assert web.get("/api/upload").json()["fortschritt"]["fertig"] == 3
+    assert web.post("/api/upload/abbrechen").status_code == 400  # läuft nichts
+    # Abbrechen: nach der laufenden Datei ist Schluss, das Hochgeladene bleibt samt Galerie
+    import immich_pflege.svc_upload as su
+    real = su.download
+    gate = threading.Event()
+
+    def slow(*a, **kw):
+        gate.wait(5)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(su, "download", slow)
+    state.add_album("frank", "📤 Abbruch", fr[3:6])
+    web.post("/api/upload", json={})
+    for _ in range(100):  # warten, bis die erste Datei in Arbeit ist
+        if web.get("/api/upload/status").json()["schritt"]:
+            break
+        time.sleep(0.02)
+    assert web.post("/api/upload/abbrechen").json()["abbrechen"] is True
+    gate.set()
+    p = wait_done(web)
+    assert p["abgebrochen"] and len(p["durchgaenge"][0]["dateien"]) == 1
+    assert (root / "fotos" / "Abbruch" / "index.html").exists()
+    ev = next(e for e in web.get("/api/upload").json()["events"] if e["event"] == "Abbruch")
+    assert len(ev["medien"]) == 2  # Rest wartet weiter

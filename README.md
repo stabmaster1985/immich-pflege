@@ -279,7 +279,9 @@ Die API-Dokumentation zum Ausprobieren liegt unter `http://<server>:2222/api/doc
 | POST | `/api/trash/restore` | Wiederherstellen: `{"ids": [...]}`, ohne = alles |
 | GET | `/api/dashboard` | Kennzahlen der Übersicht |
 | GET | `/api/upload` | Hochladen per FTP: Events (Alben „📤 …“ bzw. mit „#hochladen“) mit wartenden Medien und bisherige Durchgänge |
-| POST | `/api/upload` | Hochladen (`ordner`: nur diese Events; ohne = alle) – liefert je Event Galerie und Links |
+| POST | `/api/upload` | Hochladen im Hintergrund (`ordner`: nur diese Events; ohne = alle) – antwortet sofort mit dem Fortschritt; mit `"warten": true` erst, wenn alles oben ist, dann mit Galerie und Links je Event |
+| GET | `/api/upload/status` | Fortschritt: fertig/gesamt, aktuelle Datei, Tempo (Bytes/s), geschätzte Restzeit `rest_s`, am Ende die Durchgänge |
+| POST | `/api/upload/abbrechen` | Laufendes Hochladen nach der aktuellen Datei beenden (das Hochgeladene bleibt samt Galerie) |
 | DELETE | `/api/upload/{id}` | Dateien eines Durchgangs vom Server löschen |
 | POST | `/api/upload/test` | FTP-Verbindung testen (Anmelden, Ordner anlegen, Probedatei) |
 | GET | `/api/stats` | Statistik: Jahre (je Benutzer), mit `jahr` dessen Monate; Kameras, Länder, Orte, Formate, Wochentage, Stunden |

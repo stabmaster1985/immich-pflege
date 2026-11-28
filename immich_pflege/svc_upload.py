@@ -7,7 +7,9 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from typing import Any
+import time
+from datetime import datetime
+from typing import Any, Callable
 
 from .client import ImmichError
 from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, test_target,
@@ -16,8 +18,14 @@ from .svc_base import ActionError, NotConfigured
 
 log = logging.getLogger(__name__)
 
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
 UPLOAD_MARKER = "#hochladen"  # in der Album-Beschreibung: dieses Album hochladen (Inhalt bleibt im Album)
 _upload_lock = threading.Lock()  # nie zwei Durchgänge gleichzeitig (Knopf + automatisch)
+# Stand des laufenden (oder letzten) Durchgangs – modulweit, weil der Dienst bei neuen Einstellungen neu entsteht
+_progress: dict[str, Any] = {"laeuft": False}
 
 
 def _norm(name: str) -> str:
@@ -117,16 +125,91 @@ class UploadMixin:
             ev["galerie"] = next((b["galerie"] for b in store.batches
                                   if b["ordner"].rstrip("/").endswith("/" + ev["ordner"]) and not b.get("geloescht")), None)
         return {"praefix": s.upload_album, "markierung": UPLOAD_MARKER, "events": events, "eingerichtet": bool(s.ftp_host), "format": s.upload_format,
-                "automatisch": s.upload_auto, "links_moeglich": bool(s.ftp_public_url), "durchgaenge": store.batches[:20]}
+                "automatisch": s.upload_auto, "links_moeglich": bool(s.ftp_public_url), "durchgaenge": store.batches[:20],
+                "fortschritt": self.upload_progress()}
+
+    def upload_progress(self) -> dict[str, Any]:
+        """Stand des laufenden bzw. letzten Durchgangs (ohne Immich zu fragen – zum häufigen Abfragen) –
+        mit Dauer, Tempo und geschätzter Restzeit. Die Schätzung gewichtet nach Dateigröße im Original,
+        damit ein großes Video nicht wie ein kleines Foto zählt."""
+        p = {k: v for k, v in _progress.items() if not k.startswith("_")}
+        if "_t0" not in _progress:
+            return p
+        dauer = (_progress.get("_t1") or time.monotonic()) - _progress["_t0"]
+        p["dauer_s"] = round(dauer)
+        p["tempo"] = round(_progress["uebertragen"] / dauer) if dauer > 0 else 0  # Bytes je Sekunde
+        p["rest_s"] = None
+        if _progress.get("laeuft") and dauer >= 3:
+            frac = (_progress["gesendet"] / _progress["groesse"]) if _progress.get("groesse") else 0
+            total, done = _progress["orig_gesamt"], _progress["orig_fertig"] + frac * _progress["_aktuell"]
+            if not total:  # keine Größen bekannt -> nach Anzahl
+                total, done = _progress["medien_gesamt"], _progress["fertig"] + frac
+            if done > 0:
+                p["rest_s"] = max(0, round(dauer * (total - done) / done))
+        return p
+
+    def upload_cancel(self) -> dict[str, Any]:
+        if not _progress.get("laeuft"):
+            raise ActionError("Es wird gerade nichts hochgeladen")
+        _progress["abbrechen"] = True
+        return self.upload_progress()
 
     def upload_now(self, ordner: list[str] | None = None, source: str = "oberflaeche") -> list[dict[str, Any]]:
-        """Alle Events mit Medien hochladen (bzw. nur die Ordner ``ordner``) – je Event in seinen Ordner."""
+        """Alle Events mit Medien hochladen (bzw. nur die Ordner ``ordner``) – je Event in seinen Ordner.
+        Wartet, bis alles oben ist (automatisch, Kommandozeile, n8n mit ``warten``)."""
         if not _upload_lock.acquire(blocking=False):
             raise ActionError("Es wird gerade schon hochgeladen")
         try:
-            events = [e for e in self._upload_events() if e["medien"] and (ordner is None or e["ordner"] in ordner)]
+            events = self._events_to_upload(ordner)
+            return self._upload_events_locked(events, source) if events else []
+        finally:
+            _upload_lock.release()
+
+    def upload_start(self, ordner: list[str] | None = None, source: str = "oberflaeche",
+                     on_done: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any]:
+        """Im Hintergrund hochladen – die Seite darf zu sein. Stand über ``upload_progress``."""
+        if not _upload_lock.acquire(blocking=False):
+            raise ActionError("Es wird gerade schon hochgeladen")
+        try:
+            events = self._events_to_upload(ordner)
             if not events:
-                return []
+                raise ActionError(f"Nichts hochzuladen – keine Medien in Alben, die mit „{self.settings.upload_album}“ beginnen")
+            self.ftp_target()  # nicht eingerichtet -> Fehler gleich hier, nicht erst im Hintergrund
+            self._progress_begin(events, source)
+        except BaseException:
+            _upload_lock.release()
+            raise
+
+        def run() -> None:
+            try:
+                batches = self._upload_events_locked(events, source)
+                if on_done:
+                    on_done(batches)
+            except Exception as exc:  # noqa: BLE001 – landet in der Anzeige
+                log.warning("Hochladen im Hintergrund: %s", exc)
+                _progress.update(laeuft=False, fehler=str(exc), ende=_now(), _t1=time.monotonic())
+            finally:
+                _upload_lock.release()
+
+        threading.Thread(target=run, name="hochladen", daemon=True).start()
+        return self.upload_progress()
+
+    def _events_to_upload(self, ordner: list[str] | None) -> list[dict[str, Any]]:
+        return [e for e in self._upload_events() if e["medien"] and (ordner is None or e["ordner"] in ordner)]
+
+    def _progress_begin(self, events: list[dict[str, Any]], source: str) -> None:
+        _progress.clear()
+        _progress.update(laeuft=True, quelle=source, start=_now(), ende=None, fehler=None, abbrechen=False,
+                         abgebrochen=False, events_gesamt=len(events), event_nr=0, event=None,
+                         medien_gesamt=sum(len(e["medien"]) for e in events), fertig=0, fehlgeschlagen=0,
+                         datei=None, schritt=None, gesendet=0, groesse=0, bytes_gesamt=0, durchgaenge=[],
+                         orig_gesamt=sum(m.get("groesse") or 0 for e in events for m in e["medien"]), orig_fertig=0,
+                         uebertragen=0, _t0=time.monotonic(), _t1=None, _aktuell=0, _zuletzt=0)
+
+    def _upload_events_locked(self, events: list[dict[str, Any]], source: str) -> list[dict[str, Any]]:
+        if not _progress.get("laeuft"):
+            self._progress_begin(events, source)
+        try:
             target = self.ftp_target()
             fmt = self.settings.upload_format
             store = self.upload_store()
@@ -136,14 +219,38 @@ class UploadMixin:
                 return download(client, it["id"], fmt, it["typ"] == "video", path)
 
             batches = []
-            for ev in events:
+            for i, ev in enumerate(events, 1):
+                if _progress.get("abbrechen"):
+                    break
+                base_done = _progress["fertig"]
+                base_bytes = _progress["bytes_gesamt"]
+                _progress.update(event_nr=i, event=ev["event"], event_medien=len(ev["medien"]))
+                base_orig = _progress["orig_fertig"]
+                sizes = [m.get("groesse") or 0 for m in ev["medien"]]
+
+                def progress(nr: int | None = None, fehler: int | None = None, gesendet: int | None = None,
+                             sizes=sizes, base_done=base_done, base_orig=base_orig, **kw: Any) -> None:
+                    if nr is not None:
+                        _progress.update(fertig=base_done + nr - 1, orig_fertig=base_orig + sum(sizes[:nr - 1]),
+                                         _aktuell=sizes[nr - 1], _zuletzt=0)
+                    if gesendet is not None:
+                        _progress["uebertragen"] += max(0, gesendet - _progress["_zuletzt"])
+                        _progress.update(gesendet=gesendet, _zuletzt=gesendet)
+                    if fehler is not None:
+                        _progress["fehlgeschlagen"] += 1
+                    _progress.update(kw)
+
                 folder = (target.directory.rstrip("/") or "") + "/" + ev["ordner"]
                 previous = [f for b in reversed(store.batches) if b["ordner"] == folder and not b.get("geloescht")
                             for f in b["dateien"]]
                 try:
-                    batch = upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous)
+                    batch = upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous,
+                                         progress=progress, cancelled=lambda: bool(_progress.get("abbrechen")))
                 except UploadError as exc:
                     raise ActionError(str(exc)) from exc
+                _progress.update(fertig=base_done + len(batch["dateien"]) + len(batch["fehler"]),
+                                 orig_fertig=base_orig + sum(sizes), _aktuell=0, gesendet=0, groesse=0,
+                                 bytes_gesamt=base_bytes + sum(f["groesse"] for f in batch["dateien"]))
                 done = [f["asset"] for f in batch["dateien"]]
                 if self.settings.upload_remove and done:
                     for al in [a for a in ev["alben"] if a["nur_hochladen"]]:  # markierte Alben bleiben, wie sie sind
@@ -158,9 +265,13 @@ class UploadMixin:
                 log.info("Hochgeladen „%s“: %d Medien nach %s (%d Fehler)", ev["event"], len(done), batch["ordner"],
                          len(batch["fehler"]))
                 batches.append(batch)
+                _progress["durchgaenge"] = batches
+            _progress.update(laeuft=False, ende=_now(), datei=None, schritt=None, _t1=time.monotonic(),
+                             abgebrochen=bool(_progress.get("abbrechen")))
             return batches
-        finally:
-            _upload_lock.release()
+        except Exception as exc:
+            _progress.update(laeuft=False, fehler=str(exc), ende=_now(), datei=None, schritt=None, _t1=time.monotonic())
+            raise
 
     def delete_upload(self, batch_id: str) -> dict[str, Any]:
         store = self.upload_store()

@@ -187,10 +187,13 @@ def _write_index(ftp: ftplib.FTP, target: FtpTarget, folder: str, title: str, fi
 
 def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable[[dict[str, Any], Path], tuple[Path, str | None]],
                  title: str, sub: str, previous: list[dict[str, Any]] | None = None,
-                 now: datetime | None = None) -> dict[str, Any]:
+                 now: datetime | None = None, progress: Callable[..., None] | None = None,
+                 cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
     """``items``: [{id, dateiname, typ}]; ``fetch`` lädt ein Medium in eine lokale Datei. Alles in den Ordner
     ``sub`` (je Event); ``previous``: dort schon hochgeladene Dateien – die Galerie zeigt alle. Ein Fehler bei
-    einem Medium bricht nicht alles ab."""
+    einem Medium bricht nicht alles ab. ``progress(**felder)`` meldet den Stand je Datei und Block,
+    ``cancelled()`` bricht nach der laufenden Datei ab (das bis dahin Hochgeladene bleibt samt Galerie)."""
+    report = progress or (lambda **_: None)
     now = now or datetime.now().astimezone()
     folder = posixpath.join(target.directory or "/", sub)
     ftp = target.connect()
@@ -202,19 +205,30 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
         except ftplib.error_perm:
             pass
         with tempfile.TemporaryDirectory(prefix="pflege-upload-") as tmp:
-            for it in items:
+            for nr, it in enumerate(items, 1):
+                if cancelled and cancelled():
+                    break
                 try:
+                    report(datei=it.get("dateiname"), nr=nr, schritt="aus Immich holen", gesendet=0, groesse=0)
                     path, ext = fetch(it, Path(tmp) / uuid.uuid4().hex)
                     name = it["dateiname"] if not ext else it["dateiname"].rpartition(".")[0] + "." + ext
                     name = safe_name(name or it["id"], taken)
-                    with open(path, "rb") as fh:
-                        ftp.storbinary(f"STOR {posixpath.join(folder, name)}", fh)
                     size = path.stat().st_size
+                    sent = [0]
+
+                    def block(data: bytes, sent=sent, size=size) -> None:
+                        sent[0] += len(data)
+                        report(schritt="hochladen", gesendet=sent[0], groesse=size)
+
+                    report(datei=name, schritt="hochladen", gesendet=0, groesse=size)
+                    with open(path, "rb") as fh:
+                        ftp.storbinary(f"STOR {posixpath.join(folder, name)}", fh, callback=block)
                     path.unlink(missing_ok=True)
                     files.append({"asset": it["id"], "name": name, "groesse": size, "bild": it.get("typ") != "video",
                                   "url": target.url(sub, name)})
                 except (ImmichError, OSError, ftplib.Error) as exc:
                     errors.append({"asset": it["id"], "dateiname": it.get("dateiname"), "fehler": str(exc)})
+                    report(fehler=len(errors))
                     log.warning("Hochladen %s fehlgeschlagen: %s", it.get("dateiname"), exc)
         if files:
             _write_index(ftp, target, folder, title, (previous or []) + files)
