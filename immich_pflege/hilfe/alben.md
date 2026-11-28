@@ -94,6 +94,8 @@ Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
 
 **Während des Hochladens** zeigt eine Karte den Fortschritt: wie viele Medien schon oben sind, die aktuelle Datei, das Tempo und die **geschätzte Restzeit** (nach Dateigröße gerechnet, ein großes Video zählt also mehr als ein Foto). Vorher nennt die Rückfrage die ungefähre Datenmenge. Das Hochladen läuft **auf dem Server** – du kannst die Seite schließen; oben neben dem Stand zeigt „📤 5/12“, dass noch hochgeladen wird. **Abbrechen** hört nach der aktuellen Datei auf; was schon oben ist, bleibt samt Galerie, der Rest wartet im Album.
 
+**Bricht etwas ab** – Abbrechen-Knopf, Verbindung zum FTP-Server weg, Neustart oder Update des Containers –, geht nichts doppelt hoch: Jede Datei wird sofort nach dem Hochladen vermerkt. Reißt die Verbindung kurz ab, versucht es das Tool gleich noch einmal. Beim nächsten Durchgang räumt es auf (halb übertragene Datei löschen, Galerie neu schreiben, schon Hochgeladenes aus dem „📤 …“-Album nehmen) und lädt nur den Rest hoch.
+
 **Nach dem Hochladen** stehen die Links da: **Galerie-Link kopieren** (ein Link für alles), **Alle Links kopieren** oder **Teilen …** (Handy). Unter **Bisher hochgeladen** findest du frühere Durchgänge wieder; **Diese Dateien vom Server löschen** entfernt sie (die Galerie wird für den Rest neu geschrieben).
 
 **Format:** Fotos standardmäßig als **JPG/WebP** (große Vorschau aus Immich, zeigt jeder Browser – HEIC und RAW könnte kaum jemand öffnen), wahlweise im **Original**. Videos gehen immer im Original.

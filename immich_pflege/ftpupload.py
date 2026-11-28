@@ -144,13 +144,30 @@ class UploadStore:
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"durchgaenge": self.batches[:KEEP_BATCHES]}, ensure_ascii=False), encoding="utf-8")
+        # Nur gelöschte Durchgänge fallen nach KEEP_BATCHES weg – die anderen braucht es, damit nichts doppelt hochgeht
+        keep = [b for i, b in enumerate(self.batches) if i < KEEP_BATCHES or not b.get("geloescht")]
+        tmp.write_text(json.dumps({"durchgaenge": keep}, ensure_ascii=False), encoding="utf-8")
         tmp.replace(self.path)
 
     def add(self, batch: dict[str, Any]) -> None:
         with self._lock:
             self.batches.insert(0, batch)
             self._save()
+
+    def save(self, batch: dict[str, Any]) -> None:
+        """Durchgang (neu oder geändert) sofort sichern – nach jeder Datei. Leere Durchgänge kommen nicht hinein."""
+        with self._lock:
+            if not any(b is batch for b in self.batches):
+                if not batch.get("dateien") and not batch.get("laufend"):
+                    return
+                self.batches.insert(0, batch)
+            self._save()
+
+    def discard_empty(self, batch: dict[str, Any]) -> None:
+        with self._lock:
+            if not batch.get("dateien") and any(b is batch for b in self.batches):
+                self.batches = [b for b in self.batches if b is not batch]
+                self._save()
 
     def get(self, batch_id: str) -> dict[str, Any] | None:
         return next((b for b in self.batches if b["id"] == batch_id), None)
@@ -185,63 +202,148 @@ def _write_index(ftp: ftplib.FTP, target: FtpTarget, folder: str, title: str, fi
     ftp.storbinary(f"STOR {posixpath.join(folder, 'index.html')}", io.BytesIO(gallery_html(title, files).encode()))
 
 
+def _connection_lost(exc: BaseException) -> bool:
+    """Netz weg, Server hat aufgelegt, Zeitüberschreitung – dann lohnt ein neuer Anlauf. Eine Absage des Servers
+    (5xx, z. B. keine Rechte) dagegen nicht."""
+    return isinstance(exc, (OSError, EOFError, ftplib.error_temp, ftplib.error_reply)) and not isinstance(exc, ftplib.error_perm)
+
+
 def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable[[dict[str, Any], Path], tuple[Path, str | None]],
                  title: str, sub: str, previous: list[dict[str, Any]] | None = None,
                  now: datetime | None = None, progress: Callable[..., None] | None = None,
-                 cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+                 cancelled: Callable[[], bool] | None = None, batch: dict[str, Any] | None = None,
+                 saved: Callable[[dict[str, Any]], None] | None = None, overwrite: set[str] | None = None) -> dict[str, Any]:
     """``items``: [{id, dateiname, typ}]; ``fetch`` lädt ein Medium in eine lokale Datei. Alles in den Ordner
     ``sub`` (je Event); ``previous``: dort schon hochgeladene Dateien – die Galerie zeigt alle. Ein Fehler bei
     einem Medium bricht nicht alles ab. ``progress(**felder)`` meldet den Stand je Datei und Block,
-    ``cancelled()`` bricht nach der laufenden Datei ab (das bis dahin Hochgeladene bleibt samt Galerie)."""
+    ``cancelled()`` bricht nach der laufenden Datei ab (das bis dahin Hochgeladene bleibt samt Galerie).
+
+    Damit nach einem Absturz oder Neustart nichts doppelt hochgeladen wird, steht jede Datei sofort nach dem
+    Hochladen in ``batch`` und ``saved(batch)`` speichert ihn (``laufend`` nennt die Datei, die gerade übertragen
+    wird – ein Rest davon darf beim nächsten Mal überschrieben werden: ``overwrite``). Reißt die Verbindung ab,
+    gibt es einen neuen Anlauf; klappt der nicht, bleibt der Rest für das nächste Mal im Album."""
     report = progress or (lambda **_: None)
+    save = saved or (lambda _b: None)
     now = now or datetime.now().astimezone()
     folder = posixpath.join(target.directory or "/", sub)
-    ftp = target.connect()
-    files, errors, taken = [], [], {"index.html", "links.txt"}
+    batch = batch if batch is not None else {}
+    batch.update({"id": batch.get("id") or uuid.uuid4().hex[:12], "zeit": now.isoformat(timespec="seconds"), "titel": title,
+                  "event": title, "ordner": folder, "galerie": None, "dateien": [], "fehler": [], "unvollstaendig": True})
+    files, errors, taken = batch["dateien"], batch["fehler"], {"index.html", "links.txt"}
+    conn = [target.connect()]
+
+    def reconnect() -> bool:
+        try:
+            conn[0].close()
+        except (OSError, ftplib.Error):
+            pass
+        try:
+            conn[0] = target.connect()
+            return True
+        except UploadError as exc:
+            log.warning("Neu verbinden fehlgeschlagen: %s", exc)
+            return False
+
     try:
-        _makedirs(ftp, folder)
-        try:  # was schon im Ordner liegt, nicht überschreiben
-            taken |= {posixpath.basename(n).lower() for n in ftp.nlst(folder)}
+        _makedirs(conn[0], folder)
+        try:  # was schon im Ordner liegt, nicht überschreiben (außer Reste eines abgebrochenen Durchgangs)
+            taken |= {posixpath.basename(n).lower() for n in conn[0].nlst(folder)}
         except ftplib.error_perm:
             pass
+        taken -= {n.lower() for n in (overwrite or ())}
         with tempfile.TemporaryDirectory(prefix="pflege-upload-") as tmp:
             for nr, it in enumerate(items, 1):
                 if cancelled and cancelled():
                     break
+                report(datei=it.get("dateiname"), nr=nr, schritt="aus Immich holen", gesendet=0, groesse=0)
                 try:
-                    report(datei=it.get("dateiname"), nr=nr, schritt="aus Immich holen", gesendet=0, groesse=0)
                     path, ext = fetch(it, Path(tmp) / uuid.uuid4().hex)
-                    name = it["dateiname"] if not ext else it["dateiname"].rpartition(".")[0] + "." + ext
-                    name = safe_name(name or it["id"], taken)
-                    size = path.stat().st_size
+                except (ImmichError, OSError) as exc:
+                    errors.append({"asset": it["id"], "dateiname": it.get("dateiname"), "fehler": str(exc)})
+                    report(fehler=len(errors))
+                    log.warning("Aus Immich holen %s fehlgeschlagen: %s", it.get("dateiname"), exc)
+                    continue
+                name = it["dateiname"] if not ext else it["dateiname"].rpartition(".")[0] + "." + ext
+                name = safe_name(name or it["id"], taken)
+                size = path.stat().st_size
+                batch["laufend"] = name
+                save(batch)
+                gone = False
+                for attempt in (1, 2):
                     sent = [0]
 
                     def block(data: bytes, sent=sent, size=size) -> None:
                         sent[0] += len(data)
                         report(schritt="hochladen", gesendet=sent[0], groesse=size)
 
-                    report(datei=name, schritt="hochladen", gesendet=0, groesse=size)
-                    with open(path, "rb") as fh:
-                        ftp.storbinary(f"STOR {posixpath.join(folder, name)}", fh, callback=block)
-                    path.unlink(missing_ok=True)
+                    report(datei=name, schritt="hochladen" if attempt == 1 else "neuer Anlauf", gesendet=0, groesse=size)
+                    try:
+                        with open(path, "rb") as fh:
+                            conn[0].storbinary(f"STOR {posixpath.join(folder, name)}", fh, callback=block)
+                    except (OSError, EOFError, ftplib.Error) as exc:
+                        if attempt == 1 and _connection_lost(exc) and reconnect():
+                            log.info("Verbindung weg bei %s (%s) – neuer Anlauf", name, exc)
+                            continue
+                        errors.append({"asset": it["id"], "dateiname": it.get("dateiname"), "fehler": str(exc)})
+                        report(fehler=len(errors))
+                        log.warning("Hochladen %s fehlgeschlagen: %s", name, exc)
+                        gone = _connection_lost(exc)
+                        break
                     files.append({"asset": it["id"], "name": name, "groesse": size, "bild": it.get("typ") != "video",
                                   "url": target.url(sub, name)})
-                except (ImmichError, OSError, ftplib.Error) as exc:
-                    errors.append({"asset": it["id"], "dateiname": it.get("dateiname"), "fehler": str(exc)})
-                    report(fehler=len(errors))
-                    log.warning("Hochladen %s fehlgeschlagen: %s", it.get("dateiname"), exc)
+                    break
+                path.unlink(missing_ok=True)
+                batch.pop("laufend", None)
+                save(batch)
+                if gone:  # Server nicht mehr erreichbar – der Rest wartet im Album aufs nächste Mal
+                    batch["abgebrochen"] = "Verbindung zum FTP-Server verloren"
+                    break
         if files:
-            _write_index(ftp, target, folder, title, (previous or []) + files)
-    except ftplib.Error as exc:
+            try:
+                _write_index(conn[0], target, folder, title, (previous or []) + files)
+            except (OSError, EOFError, ftplib.Error) as exc:
+                if not (_connection_lost(exc) and reconnect()):
+                    raise
+                _write_index(conn[0], target, folder, title, (previous or []) + files)
+            batch["galerie"] = target.url(sub, "index.html")
+    except (OSError, EOFError, ftplib.Error) as exc:
+        if files:  # Hochgeladenes nicht vergessen – die Galerie schreibt der nächste Durchgang
+            batch["galerie_fehlt"] = True
+            batch["abgebrochen"] = f"FTP: {exc}"
+            batch.pop("unvollstaendig", None)
+            save(batch)
+            log.warning("Galerie für %s nicht geschrieben: %s", folder, exc)
+            return batch
+        raise UploadError(f"FTP: {exc}") from exc
+    finally:
+        try:
+            conn[0].quit()
+        except (OSError, EOFError, AttributeError, ftplib.Error):  # AttributeError: Verbindung schon zu
+            conn[0].close()
+    batch.pop("unvollstaendig", None)
+    batch.pop("galerie_fehlt", None)
+    save(batch)
+    return batch
+
+
+def repair_folder(target: FtpTarget, folder: str, title: str, files: list[dict[str, Any]], partial: list[str]) -> None:
+    """Nach einem abgebrochenen Durchgang: halb übertragene Dateien löschen und die Galerie neu schreiben."""
+    ftp = target.connect()
+    try:
+        for name in partial:
+            try:
+                ftp.delete(posixpath.join(folder, name))
+            except ftplib.error_perm:
+                pass  # gab es gar nicht
+        if files:
+            _write_index(ftp, target, folder, title, files)
+    except (OSError, EOFError, ftplib.Error) as exc:
         raise UploadError(f"FTP: {exc}") from exc
     finally:
         try:
             ftp.quit()
-        except (OSError, ftplib.Error):
+        except (OSError, EOFError, ftplib.Error):
             ftp.close()
-    return {"id": uuid.uuid4().hex[:12], "zeit": now.isoformat(timespec="seconds"), "titel": title, "event": title,
-            "ordner": folder, "galerie": target.url(sub, "index.html") if files else None,
-            "dateien": files, "fehler": errors}
 
 
 def delete_batch(target: FtpTarget, batch: dict[str, Any], remaining: list[dict[str, Any]] | None = None) -> int:

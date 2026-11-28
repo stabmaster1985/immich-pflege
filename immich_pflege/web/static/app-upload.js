@@ -131,6 +131,7 @@ function renderUploads() {
   if (S.upl.last && S.upl.last.length) {
     parts.push(...S.upl.last.map((b) => h("article", { class: "card upl-done" },
       h("h2", {}, `✓ ${b.event}: ${n(b.dateien.length, "Datei", "Dateien")} hochgeladen`),
+      b.abgebrochen ? h("div", { class: "banner warn" }, `Abgebrochen: ${b.abgebrochen}. Was oben ist, ist gespeichert – der Rest wartet im Album und geht beim nächsten Mal mit.`) : null,
       b.fehler.length ? h("div", { class: "banner warn" }, `${b.fehler.length} nicht hochgeladen: ` + b.fehler.map((f) => `${f.dateiname}: ${f.fehler}`).join(" · ")) : null,
       linkBox(b))));
   }
@@ -160,7 +161,7 @@ function renderUploads() {
   if (r.durchgaenge.length) {
     parts.push(h("h2", { class: "stage-head" }, "Bisher hochgeladen"),
       ...r.durchgaenge.map((b) => h("details", { class: "card upl-batch" + (b.geloescht ? " gone" : "") },
-        h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "")),
+        h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")),
         b.geloescht ? null : linkBox(b),
         b.geloescht ? null : h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn small danger", onclick: (e) => deleteUpload(b, e.currentTarget) }, "Diese Dateien vom Server löschen")))));
   }

@@ -12,8 +12,8 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .client import ImmichError
-from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, test_target,
-                        upload_batch)
+from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, repair_folder,
+                        test_target, upload_batch)
 from .svc_base import ActionError, NotConfigured
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,8 @@ UPLOAD_MARKER = "#hochladen"  # in der Album-Beschreibung: dieses Album hochlade
 _upload_lock = threading.Lock()  # nie zwei Durchgänge gleichzeitig (Knopf + automatisch)
 # Stand des laufenden (oder letzten) Durchgangs – modulweit, weil der Dienst bei neuen Einstellungen neu entsteht
 _progress: dict[str, Any] = {"laeuft": False}
+_stores: dict[Any, UploadStore] = {}
+_stores_lock = threading.Lock()
 
 
 def _norm(name: str) -> str:
@@ -35,7 +37,13 @@ def _norm(name: str) -> str:
 class UploadMixin:
     # ----------------------------------------------------------- Hochladen
     def upload_store(self) -> UploadStore:
-        return UploadStore(self.settings.data_dir / "hochgeladen.json")
+        # eine Instanz je Datei: der laufende Durchgang speichert nach jeder Datei, Löschen gleichzeitig darf
+        # dabei nicht verloren gehen
+        path = self.settings.data_dir / "hochgeladen.json"
+        with _stores_lock:
+            if path not in _stores:
+                _stores[path] = UploadStore(path)
+            return _stores[path]
 
     def ftp_target(self, overrides: dict[str, Any] | None = None) -> FtpTarget:
         s, o = self.settings, overrides or {}
@@ -72,13 +80,16 @@ class UploadMixin:
                 seen_albums.add(al["id"])
                 sub = folder_name(event)
                 ev = events.setdefault(sub, {"event": event, "ordner": sub, "alben": [], "medien": {}, "schon_oben": 0})
-                ev["alben"].append({"id": al["id"], "benutzer": user, "name": al.get("albumName"), "nur_hochladen": upload_only})
+                album = {"id": al["id"], "benutzer": user, "name": al.get("albumName"), "nur_hochladen": upload_only, "_oben": []}
+                ev["alben"].append(album)
                 done = uploaded.get(sub, set())
                 for aid in sorted(client.album_timeline_ids(al["id"])):
-                    if aid in ev["medien"]:
-                        continue
                     if aid in done:  # schon in diesem Ordner auf dem Server
-                        ev["schon_oben"] += 1
+                        album["_oben"].append(aid)
+                        if aid not in ev["medien"]:
+                            ev["schon_oben"] += 1
+                        continue
+                    if aid in ev["medien"]:
                         continue
                     a = lib.assets.get(aid) if lib else None
                     info = self._asset_info(aid) if a is None else {
@@ -122,6 +133,8 @@ class UploadMixin:
         store = self.upload_store()
         events = self._upload_events()
         for ev in events:
+            for al in ev["alben"]:
+                al.pop("_oben", None)
             ev["galerie"] = next((b["galerie"] for b in store.batches
                                   if b["ordner"].rstrip("/").endswith("/" + ev["ordner"]) and not b.get("geloescht")), None)
         return {"praefix": s.upload_album, "markierung": UPLOAD_MARKER, "events": events, "eingerichtet": bool(s.ftp_host), "format": s.upload_format,
@@ -154,12 +167,49 @@ class UploadMixin:
         _progress["abbrechen"] = True
         return self.upload_progress()
 
+    def _finish_interrupted(self) -> None:
+        """Was ein abgebrochener Durchgang (Absturz, Neustart, Update, Verbindung weg) liegen ließ, in Ordnung
+        bringen: halb übertragene Datei löschen, Galerie neu schreiben, schon Hochgeladenes aus „📤 …“-Alben
+        nehmen. Was hochgeladen ist, weiß das Tool, weil jede Datei sofort gespeichert wird."""
+        store = self.upload_store()
+        broken = [b for b in store.batches if not b.get("geloescht")
+                  and (b.get("unvollstaendig") or b.get("galerie_fehlt") or b.get("laufend"))]
+        if broken:
+            target = self.ftp_target()
+            for folder in dict.fromkeys(b["ordner"] for b in broken):
+                mine = [b for b in broken if b["ordner"] == folder]
+                files = [f for b in reversed(store.batches) if b["ordner"] == folder and not b.get("geloescht")
+                         for f in b["dateien"]]
+                partial = [b["laufend"] for b in mine if b.get("laufend")]
+                try:
+                    repair_folder(target, folder, mine[0].get("event") or mine[0].get("titel") or "", files, partial)
+                except UploadError as exc:
+                    log.warning("Abgebrochenen Durchgang in %s nicht aufgeräumt: %s", folder, exc)
+                    continue
+                for b in mine:
+                    for k in ("unvollstaendig", "galerie_fehlt", "laufend"):
+                        b.pop(k, None)
+                    b.setdefault("abgebrochen", "Unterbrochen (z. B. Neustart) – der Rest wurde danach hochgeladen")
+                    if b["dateien"] and not b.get("galerie"):
+                        b["galerie"] = target.url(folder.rstrip("/").rsplit("/", 1)[-1], "index.html")
+                    store.save(b)
+                log.info("Abgebrochenen Durchgang in %s aufgeräumt (%d Dateien, %d Reste gelöscht)", folder, len(files), len(partial))
+        if self.settings.upload_remove:
+            for ev in self._upload_events():
+                for al in ev["alben"]:
+                    if al["nur_hochladen"] and al["_oben"]:
+                        try:
+                            self.clients[al["benutzer"]].remove_from_album(al["id"], al["_oben"])
+                        except ImmichError as exc:
+                            log.warning("Hochgeladene nicht aus „%s“ genommen: %s", al["name"], exc)
+
     def upload_now(self, ordner: list[str] | None = None, source: str = "oberflaeche") -> list[dict[str, Any]]:
         """Alle Events mit Medien hochladen (bzw. nur die Ordner ``ordner``) – je Event in seinen Ordner.
         Wartet, bis alles oben ist (automatisch, Kommandozeile, n8n mit ``warten``)."""
         if not _upload_lock.acquire(blocking=False):
             raise ActionError("Es wird gerade schon hochgeladen")
         try:
+            self._finish_interrupted()
             events = self._events_to_upload(ordner)
             return self._upload_events_locked(events, source) if events else []
         finally:
@@ -171,6 +221,7 @@ class UploadMixin:
         if not _upload_lock.acquire(blocking=False):
             raise ActionError("Es wird gerade schon hochgeladen")
         try:
+            self._finish_interrupted()
             events = self._events_to_upload(ordner)
             if not events:
                 raise ActionError(f"Nichts hochzuladen – keine Medien in Alben, die mit „{self.settings.upload_album}“ beginnen")
@@ -243,10 +294,13 @@ class UploadMixin:
                 folder = (target.directory.rstrip("/") or "") + "/" + ev["ordner"]
                 previous = [f for b in reversed(store.batches) if b["ordner"] == folder and not b.get("geloescht")
                             for f in b["dateien"]]
+                batch: dict[str, Any] = {}
                 try:
-                    batch = upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous,
-                                         progress=progress, cancelled=lambda: bool(_progress.get("abbrechen")))
+                    upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous,
+                                 progress=progress, cancelled=lambda: bool(_progress.get("abbrechen")),
+                                 batch=batch, saved=store.save)
                 except UploadError as exc:
+                    store.discard_empty(batch)
                     raise ActionError(str(exc)) from exc
                 _progress.update(fertig=base_done + len(batch["dateien"]) + len(batch["fehler"]),
                                  orig_fertig=base_orig + sum(sizes), _aktuell=0, gesendet=0, groesse=0,
@@ -258,8 +312,9 @@ class UploadMixin:
                             self.clients[al["benutzer"]].remove_from_album(al["id"], done)
                         except ImmichError as exc:
                             log.warning("Hochgeladene nicht aus „%s“ genommen: %s", al["name"], exc)
-                if batch["dateien"]:
-                    store.add(batch)
+                if not batch["dateien"]:
+                    store.discard_empty(batch)
+                else:
                     self._record("upload", f"📤 {ev['event']}: {len(done)} hochgeladen → {batch['galerie'] or batch['ordner']}",
                                  len(done), {"rueck": [], "galerie": batch["galerie"], "ordner": batch["ordner"]}, source)
                 log.info("Hochgeladen „%s“: %d Medien nach %s (%d Fehler)", ev["event"], len(done), batch["ordner"],

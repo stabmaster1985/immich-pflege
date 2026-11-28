@@ -174,3 +174,100 @@ def test_upload_in_background_with_progress_and_cancel(web, state, ftp, monkeypa
     assert (root / "fotos" / "Abbruch" / "index.html").exists()
     ev = next(e for e in web.get("/api/upload").json()["events"] if e["event"] == "Abbruch")
     assert len(ev["medien"]) == 2  # Rest wartet weiter
+
+
+class Crash(BaseException):
+    """Wie ein Neustart mitten im Hochladen (kein Exception – wird nirgends abgefangen)."""
+
+
+def test_crash_midway_knows_what_is_uploaded(web, state, ftp, monkeypatch):
+    root, _ = ftp
+    import immich_pflege.svc_upload as su
+    fr = own(state, "frank")
+    album = state.add_album("frank", "📤 Absturz", fr[:4])
+    real, calls = su.download, []
+
+    def crashing(*a, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise Crash()
+        return real(*a, **kw)
+
+    monkeypatch.setattr(su, "download", crashing)
+    service = web.app.state.service
+    with pytest.raises(Crash):
+        service.upload_now()
+    su._progress.clear()
+    su._progress["laeuft"] = False
+    # gemerkt: 2 Dateien, Durchgang als unvollständig markiert; ein Rest einer halben Datei liegt auf dem Server
+    store = service.upload_store()
+    b = store.batches[0]
+    assert len(b["dateien"]) == 2 and b["unvollstaendig"]
+    folder = root / "fotos" / "Absturz"
+    (folder / "HALB.jpg").write_bytes(b"x")
+    b["laufend"] = "HALB.jpg"
+    store.save(b)
+    v = web.get("/api/upload").json()
+    ev = next(e for e in v["events"] if e["event"] == "Absturz")
+    assert len(ev["medien"]) == 2 and ev["schon_oben"] == 2  # nichts doppelt
+    monkeypatch.setattr(su, "download", real)
+    r = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"]
+    assert len(r[0]["dateien"]) == 2
+    names = sorted(p.name for p in folder.iterdir())
+    assert len(names) == 6 and "HALB.jpg" not in names  # 4 Bilder (eins heißt im Test doppelt -> -2) + Galerie
+    assert len((folder / "links.txt").read_text().split()) == 4  # Galerie zeigt alle
+    assert state.asset_ids_in_album(album) == set()  # auch die vor dem Absturz hochgeladenen sind raus
+    old = service.upload_store().get(b["id"])
+    assert not old.get("unvollstaendig") and not old.get("laufend") and old["abgebrochen"]
+
+
+def test_connection_drop_reconnects(web, state, ftp, monkeypatch):
+    import ftplib
+    root, _ = ftp
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Wackel", fr[:3])
+    real, calls = ftplib.FTP.storbinary, []
+
+    def flaky(self, cmd, *a, **kw):
+        calls.append(cmd)
+        if len(calls) == 2:
+            raise ConnectionResetError("Verbindung weg")
+        return real(self, cmd, *a, **kw)
+
+    monkeypatch.setattr(ftplib.FTP, "storbinary", flaky)
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    assert len(b["dateien"]) == 3 and not b["fehler"] and b["galerie"]
+    assert len(list((root / "fotos" / "Wackel").iterdir())) == 5
+
+
+def test_server_gone_keeps_rest_for_later(web, state, ftp, monkeypatch):
+    import ftplib
+    from immich_pflege.ftpupload import FtpTarget, UploadError
+    fr = own(state, "frank")
+    album = state.add_album("frank", "📤 Weg", fr[:3])
+    real_store, real_connect, calls = ftplib.FTP.storbinary, FtpTarget.connect, []
+
+    def dying(self, cmd, *a, **kw):
+        calls.append(cmd)
+        if len(calls) >= 2:
+            raise ConnectionResetError("Verbindung weg")
+        return real_store(self, cmd, *a, **kw)
+
+    def connect(self):
+        if calls:
+            raise UploadError("FTP: nicht erreichbar")
+        return real_connect(self)
+
+    monkeypatch.setattr(ftplib.FTP, "storbinary", dying)
+    monkeypatch.setattr(FtpTarget, "connect", connect)
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    assert len(b["dateien"]) == 1 and b["abgebrochen"] and b["galerie_fehlt"]
+    assert len(state.asset_ids_in_album(album)) == 2  # der Rest wartet
+    monkeypatch.setattr(ftplib.FTP, "storbinary", real_store)
+    monkeypatch.setattr(FtpTarget, "connect", real_connect)
+    calls.clear()
+    b2 = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    assert len(b2["dateien"]) == 2 and b2["galerie"]
+    root, _ = ftp
+    assert len((root / "fotos" / "Weg" / "links.txt").read_text().split()) == 3
+    assert state.asset_ids_in_album(album) == set()
