@@ -114,6 +114,11 @@ healthy() {
   return 1
 }
 
+restore_local() {  # gesicherte lokale Änderungen wieder auf den aktuellen Stand legen
+  [ -s "$1" ] || return 0
+  git apply -q "$1" >>"$LOG" 2>&1 || log "Achtung: lokale Änderungen nicht wiederhergestellt – liegen in $1"
+}
+
 apply() {
   local new cur
   new="$(prepared)"
@@ -124,9 +129,28 @@ apply() {
   write_status "umschalten" "Schalte auf ${new:0:7} um …" "$new"
   log "== Umschalten $cur -> $new"
   docker tag "$IMAGE:latest" "$IMAGE:vorher" 2>/dev/null || true
+  # Lokale Änderungen an Dateien aus dem Repo (z. B. docker-compose.yml) sichern, beiseitelegen
+  # und nach dem Umschalten wieder einspielen – sonst verweigert git das Umschalten.
+  local patch="$DIR/lokale-aenderungen.patch" changed
+  changed="$(git diff --name-only HEAD | tr '\n' ' ')"
+  : >"$patch"
+  if [ -n "$changed" ]; then
+    git diff --binary HEAD >"$patch"
+    log "Lokale Änderungen gesichert ($changed) -> $patch"
+    git reset -q --hard HEAD >>"$LOG" 2>&1
+  fi
   if ! git merge -q --ff-only "$new" >>"$LOG" 2>&1; then
+    restore_local "$patch"
     write_status "fehler" "git merge fehlgeschlagen – nichts umgeschaltet."; return 1
   fi
+  if [ -s "$patch" ] && ! git apply -q --3way "$patch" >>"$LOG" 2>&1; then
+    log "Lokale Änderungen passen nicht zur neuen Version – zurück auf $cur"
+    git reset -q --hard "$cur" >>"$LOG" 2>&1
+    restore_local "$patch"
+    write_status "fehler" "Deine lokalen Änderungen an ${changed% } überschneiden sich mit dem Update – nichts umgeschaltet. Bitte eigene Einstellungen in docker-compose.override.yml oder .env verschieben (siehe README) und die Datei mit „git checkout -- ${changed% }“ zurücksetzen."
+    return 1
+  fi
+  [ -s "$patch" ] && git reset -q >>"$LOG" 2>&1 || true
   docker tag "$IMAGE:bereit" "$IMAGE:latest"
   $DC up -d --no-build --remove-orphans >>"$LOG" 2>&1 || true
   if healthy; then
@@ -144,6 +168,7 @@ apply() {
   log "Neue Version startet nicht – zurück auf $cur"
   $DC logs --tail 30 >>"$LOG" 2>&1 || true
   git reset -q --hard "$cur" >>"$LOG" 2>&1
+  restore_local "$patch"
   docker tag "$IMAGE:vorher" "$IMAGE:latest" 2>/dev/null || true
   $DC up -d --no-build --remove-orphans >>"$LOG" 2>&1 || true
   write_status "fehler" "Die neue Version startete nicht – die alte Version läuft wieder."

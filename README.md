@@ -95,6 +95,17 @@ sudo ./updater/install.sh --entfernen
 
 Bringt ein Update eine neue Fassung des Dienstes mit, übernimmt er sie beim Umschalten selbst. Der Container bekommt dafür **keine** Rechte am Docker-Host. App und Dienst tauschen nur Dateien in `data/updater/` aus (Auftrag `request.json`, Stand `status.json`, Protokoll `update.log`).
 
+**Eigene Anpassungen** (anderer Port, zusätzliche Volumes, Umgebungsvariablen) gehören nicht in die `docker-compose.yml`, sondern in eine `docker-compose.override.yml` daneben oder in die `.env`. Docker Compose liest die Override-Datei automatisch, und sie ist nicht im Repository, deshalb kommt ihr kein Update in die Quere. Beispiel:
+
+```yaml
+services:
+  immich-pflege:
+    ports: !override
+      - "8080:2222"
+```
+
+Hast du die `docker-compose.yml` trotzdem direkt geändert, legt der Dienst die Änderungen beim Umschalten beiseite und spielt sie danach wieder ein. Ändert das Update dieselben Zeilen, schaltet er nicht um und meldet die Datei. Dann die Anpassung in die Override-Datei übertragen und die Datei mit `git checkout -- docker-compose.yml` zurücksetzen.
+
 ### Optional: Aktualisieren per n8n
 
 Nur nötig, wenn auf dem Server kein systemd läuft oder du es wie beim paperless-companion und firefly-dashboard halten willst. `n8n/immich-pflege-update.json` ist ein fertiger n8n-Workflow, der das Tool per SSH auf dem Docker-Server aktualisiert. Ablauf:
