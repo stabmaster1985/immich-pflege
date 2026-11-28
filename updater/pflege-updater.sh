@@ -116,7 +116,7 @@ healthy() {
 
 restore_local() {  # gesicherte lokale Änderungen wieder auf den aktuellen Stand legen
   [ -s "$1" ] || return 0
-  git apply -q "$1" >>"$LOG" 2>&1 || log "Achtung: lokale Änderungen nicht wiederhergestellt – liegen in $1"
+  git apply "$1" >>"$LOG" 2>&1 || log "Achtung: lokale Änderungen nicht wiederhergestellt – liegen in $1"
 }
 
 apply() {
@@ -129,28 +129,34 @@ apply() {
   write_status "umschalten" "Schalte auf ${new:0:7} um …" "$new"
   log "== Umschalten $cur -> $new"
   docker tag "$IMAGE:latest" "$IMAGE:vorher" 2>/dev/null || true
-  # Lokale Änderungen an Dateien aus dem Repo (z. B. docker-compose.yml) sichern, beiseitelegen
-  # und nach dem Umschalten wieder einspielen – sonst verweigert git das Umschalten.
-  local patch="$DIR/lokale-aenderungen.patch" changed
+  # Lokale Änderungen an Dateien aus dem Repo (z. B. docker-compose.yml) bleiben erhalten: immer als Patch
+  # sichern (für den Rückfall). Nur wenn das Update dieselben Dateien ändert, vor dem Umschalten beiseitelegen
+  # und danach wieder einspielen – sonst verweigert git das Umschalten.
+  # (git apply ohne -q: ältere git-Versionen kennen die Option nicht.)
+  local patch="$DIR/lokale-aenderungen.patch" changed="" both=""
   changed="$(git diff --name-only HEAD | tr '\n' ' ')"
   : >"$patch"
   if [ -n "$changed" ]; then
     git diff --binary HEAD >"$patch"
+    both="$(git diff --name-only HEAD | grep -Fx -f <(git diff --name-only "$cur" "$new") | tr '\n' ' ' || true)"
     log "Lokale Änderungen gesichert ($changed) -> $patch"
-    git reset -q --hard HEAD >>"$LOG" 2>&1
+    if [ -n "$both" ]; then
+      log "Das Update ändert dieselben Dateien ($both) – lege die Änderungen beiseite"
+      git reset -q --hard HEAD >>"$LOG" 2>&1
+    fi
   fi
   if ! git merge -q --ff-only "$new" >>"$LOG" 2>&1; then
-    restore_local "$patch"
+    [ -z "$both" ] || restore_local "$patch"
     write_status "fehler" "git merge fehlgeschlagen – nichts umgeschaltet."; return 1
   fi
-  if [ -s "$patch" ] && ! git apply -q --3way "$patch" >>"$LOG" 2>&1; then
+  if [ -n "$both" ] && ! git apply --3way "$patch" >>"$LOG" 2>&1; then
     log "Lokale Änderungen passen nicht zur neuen Version – zurück auf $cur"
     git reset -q --hard "$cur" >>"$LOG" 2>&1
     restore_local "$patch"
-    write_status "fehler" "Deine lokalen Änderungen an ${changed% } überschneiden sich mit dem Update – nichts umgeschaltet. Bitte eigene Einstellungen in docker-compose.override.yml oder .env verschieben (siehe README) und die Datei mit „git checkout -- ${changed% }“ zurücksetzen."
+    write_status "fehler" "Deine lokalen Änderungen an ${both% } überschneiden sich mit dem Update – nichts umgeschaltet, deine Änderungen sind noch da. Bitte eigene Einstellungen in docker-compose.override.yml oder .env verschieben: bash updater/override-anlegen.sh (siehe README)."
     return 1
   fi
-  [ -s "$patch" ] && git reset -q >>"$LOG" 2>&1 || true
+  [ -n "$both" ] && git reset -q >>"$LOG" 2>&1 || true
   docker tag "$IMAGE:bereit" "$IMAGE:latest"
   $DC up -d --no-build --remove-orphans >>"$LOG" 2>&1 || true
   if healthy; then
