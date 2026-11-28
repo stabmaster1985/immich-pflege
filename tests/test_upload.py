@@ -321,9 +321,20 @@ def test_refresh_old_gallery(web, state, ftp):
     folder = root / "fotos" / "Alt"
     for p in (folder / "vorschau").iterdir():
         p.unlink()
+    service.cached_library().assets[vid].duration_ms = None  # Zwischenspeicher aus älterer Version: ohne Länge
     r = web.post(f"/api/upload/{b['id']}/galerie").json()
     assert r["dateien"] == 2 and r["vorschauen_nachgeladen"] == 2
     assert len(list((folder / "vorschau").iterdir())) == 2
     page = (folder / "index.html").read_text()
     assert '<span class="len">1:05</span>' in page and 'src="vorschau/' in page
     assert all(f.get("vorschau") for f in service.upload_store().get(b["id"])["dateien"])
+
+
+def test_video_length_without_cached_duration(web, state, ftp):
+    root, _ = ftp
+    vid = state.add_asset("frank", "VID_0003.MOV", "2026-07-01T10:00:00.000Z", type="VIDEO", duration="0:00:42.000")
+    state.add_album("frank", "📤 Laenge", [vid])
+    web.post("/api/scan", json={"wait": True})
+    web.app.state.service.cached_library().assets[vid].duration_ms = None
+    web.post("/api/upload", json={"warten": True})
+    assert '<span class="len">0:42</span>' in (root / "fotos" / "Laenge" / "index.html").read_text()

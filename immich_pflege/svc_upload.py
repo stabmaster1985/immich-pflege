@@ -97,6 +97,8 @@ class UploadMixin:
                         "id": aid, "dateiname": a.file_name, "typ": "video" if a.type == "VIDEO" else "foto",
                         "benutzer": a.owner, "aufnahme": a.local_dt.isoformat(sep=" ") if a.local_dt else None,
                         "groesse": a.file_size, "dauer_s": round(a.duration_ms / 1000) if a.duration_ms else None}
+                    if info and info["typ"] == "video" and not info.get("dauer_s"):
+                        info["dauer_s"] = self._video_seconds(aid)  # Zwischenspeicher älter als das Feld
                     if info:  # None: nach dem letzten Einlesen dazugekommen und nicht abrufbar
                         ev["medien"][aid] = info
         out = []
@@ -118,6 +120,17 @@ class UploadMixin:
                     "aufnahme": (raw.get("localDateTime") or "")[:16].replace("T", " ") or None,
                     "groesse": (raw.get("exifInfo") or {}).get("fileSizeInByte"),
                     "dauer_s": round(d / 1000) if (d := parse_duration(raw.get("duration"))) else None}
+        return None
+
+    def _video_seconds(self, asset_id: str) -> int | None:
+        """Videolänge direkt bei Immich – wenn der Zwischenspeicher sie nicht kennt (dort fehlt sie bei Videos,
+        die eingelesen wurden, bevor das Tool die Länge gespeichert hat)."""
+        for client in self.clients.values():
+            try:
+                ms = parse_duration(client.request("GET", f"/assets/{asset_id}").get("duration"))
+            except ImmichError:
+                continue
+            return round(ms / 1000) if ms else None
         return None
 
     def _uploaded_by_folder(self) -> dict[str, set[str]]:
@@ -371,8 +384,10 @@ class UploadMixin:
                 a = lib.assets.get(f["asset"]) if lib else None
                 if a is not None:
                     owner[f["asset"]] = a.owner
-                    if not f.get("bild") and not f.get("dauer_s") and a.duration_ms:
-                        f["dauer_s"] = round(a.duration_ms / 1000)
+                if not f.get("bild") and not f.get("dauer_s"):
+                    f["dauer_s"] = round(a.duration_ms / 1000) if a is not None and a.duration_ms else self._video_seconds(f["asset"])
+                    if not f["dauer_s"]:
+                        f.pop("dauer_s")
 
             def thumb(it: dict[str, Any]):
                 client = self.clients.get(owner.get(it["id"], "")) or next(iter(self.clients.values()))
