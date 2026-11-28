@@ -96,6 +96,8 @@ Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
 
 **Bricht etwas ab** – Abbrechen-Knopf, Verbindung zum FTP-Server weg, Neustart oder Update des Containers –, geht nichts doppelt hoch: Jede Datei wird sofort nach dem Hochladen vermerkt. Reißt die Verbindung kurz ab, versucht es das Tool gleich noch einmal. Beim nächsten Durchgang räumt es auf (halb übertragene Datei löschen, Galerie neu schreiben, schon Hochgeladenes aus dem „📤 …“-Album nehmen) und lädt nur den Rest hoch.
 
+**Web-Adresse geändert?** Die Links im Tool folgen immer der aktuellen „Web-Adresse dieses Ordners“, auch für frühere Durchgänge. Die Galerie selbst verweist nur relativ auf ihre Dateien und funktioniert unter jeder Adresse; nur `links.txt` enthält feste Adressen – **Galerie auffrischen** schreibt sie neu.
+
 **Galerie auffrischen** (unter „Bisher hochgeladen“) schreibt die Galerie eines Ordners neu – z. B. für Galerien aus älteren Versionen: fehlende Vorschaubilder und Videolängen werden nachgetragen, der Link bleibt gleich.
 
 **Nach dem Hochladen** stehen die Links da: **Galerie-Link kopieren** (ein Link für alles), **Alle Links kopieren** oder **Teilen …** (Handy). Unter **Bisher hochgeladen** findest du frühere Durchgänge wieder; **Diese Dateien vom Server löschen** entfernt sie (die Galerie wird für den Rest neu geschrieben).

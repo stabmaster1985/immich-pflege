@@ -338,3 +338,20 @@ def test_video_length_without_cached_duration(web, state, ftp):
     web.app.state.service.cached_library().assets[vid].duration_ms = None
     web.post("/api/upload", json={"warten": True})
     assert '<span class="len">0:42</span>' in (root / "fotos" / "Laenge" / "index.html").read_text()
+
+
+def test_links_follow_changed_public_url(web, state, ftp):
+    root, _ = ftp
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Umzug", fr[:2])
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    assert b["galerie"] == "https://example.org/fotos/Umzug/index.html"
+    # (im Test kommt die Adresse aus der Umgebung und ist in der Oberfläche gesperrt – daher direkt)
+    object.__setattr__(web.app.state.service.settings, "ftp_public_url", "https://neu.example.org/bilder/fotos")
+    v = web.get("/api/upload").json()
+    nb = next(x for x in v["durchgaenge"] if x["id"] == b["id"])
+    assert nb["galerie"] == "https://neu.example.org/bilder/fotos/Umzug/index.html"
+    assert all(f["url"].startswith("https://neu.example.org/bilder/fotos/Umzug/") for f in nb["dateien"])
+    # Galerie auffrischen schreibt auch links.txt mit den neuen Adressen
+    web.post(f"/api/upload/{b['id']}/galerie")
+    assert (root / "fotos" / "Umzug" / "links.txt").read_text().startswith("https://neu.example.org/bilder/fotos/Umzug/")

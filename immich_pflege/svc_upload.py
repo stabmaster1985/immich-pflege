@@ -150,11 +150,30 @@ class UploadMixin:
         for ev in events:
             for al in ev["alben"]:
                 al.pop("_oben", None)
-            ev["galerie"] = next((b["galerie"] for b in store.batches
-                                  if b["ordner"].rstrip("/").endswith("/" + ev["ordner"]) and not b.get("geloescht")), None)
+            ev["galerie"] = next((self._links(b)["galerie"] for b in store.batches
+                                  if b["ordner"].rstrip("/").endswith("/" + ev["ordner"]) and not b.get("geloescht")
+                                  and b.get("dateien")), None)
         return {"praefix": s.upload_album, "markierung": UPLOAD_MARKER, "events": events, "eingerichtet": bool(s.ftp_host), "format": s.upload_format,
-                "automatisch": s.upload_auto, "links_moeglich": bool(s.ftp_public_url), "durchgaenge": store.batches[:20],
+                "automatisch": s.upload_auto, "links_moeglich": bool(s.ftp_public_url),
+                "durchgaenge": [self._links(b) for b in store.batches[:20]],
                 "fortschritt": self.upload_progress()}
+
+    def _links(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """Links immer aus der aktuellen „Web-Adresse dieses Ordners“ – sie lässt sich nachträglich ändern
+        (die Galerie selbst verweist relativ, nur links.txt enthält feste Adressen: „Galerie auffrischen“)."""
+        if not self.settings.ftp_public_url or batch.get("geloescht"):
+            return batch
+        base = "/" + (self.settings.ftp_dir or "/").strip("/")
+        folder = "/" + batch["ordner"].strip("/")
+        if not folder.startswith(base.rstrip("/") + "/"):  # liegt in einem früheren Zielordner – Adresse unbekannt
+            return batch
+        target = FtpTarget(host="", public_url=self.settings.ftp_public_url)
+        sub = folder[len(base.rstrip("/")) + 1:]
+        out = dict(batch)
+        out["dateien"] = [{**f, "url": target.url(sub, f["name"])} for f in batch["dateien"]]
+        if batch.get("dateien"):
+            out["galerie"] = target.url(sub, "index.html")
+        return out
 
     def upload_progress(self) -> dict[str, Any]:
         """Stand des laufenden bzw. letzten Durchgangs (ohne Immich zu fragen – zum häufigen Abfragen) –
@@ -398,8 +417,10 @@ class UploadMixin:
             except UploadError as exc:
                 raise ActionError(str(exc)) from exc
             for b in mine:
-                if b["dateien"] and not b.get("galerie"):
-                    b["galerie"] = self.ftp_target().url(folder.rstrip("/").rsplit("/", 1)[-1], "index.html")
+                current = self._links(b)
+                b["galerie"] = current.get("galerie") if b["dateien"] else b.get("galerie")
+                for f, cf in zip(b["dateien"], current["dateien"]):
+                    f["url"] = cf.get("url")
                 b.pop("galerie_fehlt", None)
                 store.save(b)
             return {"dateien": len(files), "vorschauen_nachgeladen": added, "galerie": batch.get("galerie")}
