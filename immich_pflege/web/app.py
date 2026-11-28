@@ -917,6 +917,10 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
     def upload_delete(batch_id: str):
         return svc().delete_upload(batch_id)
 
+    @app.post("/api/upload/{batch_id}/galerie")
+    def upload_refresh(batch_id: str):
+        return svc().refresh_gallery(batch_id)
+
     @app.post("/api/upload/test")
     def upload_test(body: dict[str, Any] = Body(default_factory=dict)):
         allowed = {"ftp_host", "ftp_port", "ftp_user", "ftp_password", "ftp_tls", "ftp_dir", "ftp_public_url"}

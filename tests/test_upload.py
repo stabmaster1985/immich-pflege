@@ -93,7 +93,8 @@ def test_upload_videos_and_original(web, state, ftp):
     folder = root / "fotos" / "Video-Test"
     assert (folder / "VID_0001.mov").read_bytes() == b"ORIGINAL"
     page = (folder / "index.html").read_text()
-    assert 'class="vid" href="VID_0001.mov"' in page and '"poster": "vorschau/VID_0001.mov.' in page
+    assert '<span class="len">0:12</span>' in page and 'class="dl" href="VID_0001.mov" download' in page
+    assert 'class="t vid" href="VID_0001.mov"' in page and '"poster": "vorschau/VID_0001.mov.' in page
     assert state.asset_ids_in_album(album) == {vid, pic}  # nicht herausgenommen
     t = web.post("/api/upload/test", json={}).json()
     assert t["ok"] and t["beispiel_link"].startswith("https://example.org/fotos/")
@@ -302,3 +303,27 @@ def test_gallery_exists_while_uploading(web, state, ftp, monkeypatch):
     gate.set()
     assert wait_done(web)["fertig"] == 3
     assert len((root / "fotos" / "Früh" / "links.txt").read_text().split()) == 3
+
+
+def test_refresh_old_gallery(web, state, ftp):
+    root, _ = ftp
+    vid = state.add_asset("frank", "VID_0002.MOV", "2026-07-01T10:00:00.000Z", type="VIDEO", duration="0:01:05.000")
+    pic = own(state, "frank")[0]
+    state.add_album("frank", "📤 Alt", [vid, pic])
+    web.post("/api/scan", json={"wait": True})
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    # wie aus einer älteren Version: ohne Vorschaubilder und Länge
+    service = web.app.state.service
+    stored = service.upload_store().get(b["id"])
+    for f in stored["dateien"]:
+        f.pop("vorschau", None)
+        f.pop("dauer_s", None)
+    folder = root / "fotos" / "Alt"
+    for p in (folder / "vorschau").iterdir():
+        p.unlink()
+    r = web.post(f"/api/upload/{b['id']}/galerie").json()
+    assert r["dateien"] == 2 and r["vorschauen_nachgeladen"] == 2
+    assert len(list((folder / "vorschau").iterdir())) == 2
+    page = (folder / "index.html").read_text()
+    assert '<span class="len">1:05</span>' in page and 'src="vorschau/' in page
+    assert all(f.get("vorschau") for f in service.upload_store().get(b["id"])["dateien"])

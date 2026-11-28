@@ -106,35 +106,66 @@ _VIEWABLE_IMG = ("jpg", "jpeg", "png", "webp", "gif", "avif")
 _VIEWABLE_VID = ("mp4", "mov", "m4v", "webm")
 
 
+def _size_text(b: int | None) -> str:
+    if not b:
+        return ""
+    if b < 1048576:
+        return f"{max(1, round(b / 1024))} KB"
+    if b >= 1073741824:
+        return f"{b / 1073741824:.1f} GB".replace(".", ",")
+    return f"{b / 1048576:.1f} MB".replace(".", ",")
+
+
+def _dur_text(sec: float | None) -> str:
+    if not sec:
+        return ""
+    sec = int(round(sec))
+    h, rest = divmod(sec, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+
 def gallery_html(title: str, files: list[dict[str, Any]]) -> str:
     """Galerie ohne externe Dateien: kleine Vorschaubilder als Kacheln, ein Klick öffnet den Bildbetrachter
-    (Wischen, Pfeiltasten, Esc). Videos mit Standbild und ▶. Was kein Browser zeigt (HEIC/RAW), als Download.
-    Ohne JavaScript führen die Kacheln einfach zur Datei."""
+    (Wischen, Pfeiltasten, Esc). Videos mit Standbild, ▶ und Länge. Unter jeder Kachel Größe und Download.
+    Was kein Browser zeigt (HEIC/RAW), nur als Download. Ohne JavaScript führen die Kacheln zur Datei."""
     tiles, items = [], []
     for f in files:
         name = html.escape(f["name"])
         href = quote(f["name"])
         thumb = quote(f["vorschau"], safe="/") if f.get("vorschau") else None
         ext = f["name"].rpartition(".")[2].lower()
+        size, dur = _size_text(f.get("groesse")), _dur_text(f.get("dauer_s"))
+        info = " · ".join(x for x in (dur, size) if x)
         if f.get("bild") and ext in _VIEWABLE_IMG:
-            items.append({"src": href, "typ": "bild", "name": f["name"]})
-            tiles.append(f'<a href="{href}" data-i="{len(items) - 1}"><img src="{thumb or href}" alt="{name}" loading="lazy"></a>')
+            items.append({"src": href, "typ": "bild", "name": f["name"], "info": info})
+            tile = f'<a class="t" href="{href}" data-i="{len(items) - 1}"><img src="{thumb or href}" alt="{name}" loading="lazy"></a>'
         elif not f.get("bild") and ext in _VIEWABLE_VID:
-            items.append({"src": href, "typ": "video", "name": f["name"], "poster": thumb})
+            items.append({"src": href, "typ": "video", "name": f["name"], "poster": thumb, "info": info})
             inner = (f'<img src="{thumb}" alt="{name}" loading="lazy" onerror="this.remove()">' if thumb
                      else f'<video src="{href}#t=0.5" preload="metadata" muted playsinline></video>')
-            tiles.append(f'<a class="vid" href="{href}" data-i="{len(items) - 1}">{inner}<span class="play">▶</span></a>')
+            badge = f'<span class="len">{dur}</span>' if dur else ""
+            tile = f'<a class="t vid" href="{href}" data-i="{len(items) - 1}">{inner}<span class="play">▶</span>{badge}</a>'
         else:  # z. B. HEIC/RAW im Original: zeigt kaum ein Browser – als Download
             inner = f'<img src="{thumb}" alt="{name}" loading="lazy">' if thumb else f"<span>{name}</span>"
-            tiles.append(f'<a class="file" href="{href}" download title="{name}">{inner}<span class="badge">⬇</span></a>')
+            tile = f'<a class="t file" href="{href}" download title="{name}">{inner}<span class="badge">⬇</span></a>'
+        tiles.append(f'<figure>{tile}<figcaption><span title="{name}">{html.escape(info) or name}</span>'
+                     f'<a class="dl" href="{href}" download="{name}" title="{name} herunterladen">⬇</a></figcaption></figure>')
+    videos = sum(1 for f in files if not f.get("bild"))
+    total = _size_text(sum(f.get("groesse") or 0 for f in files))
+    head = " · ".join(x for x in (f'{len(files)} {"Datei" if len(files) == 1 else "Dateien"}',
+                                  f'{videos} {"Video" if videos == 1 else "Videos"}' if videos else "", total) if x)
     data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>body{{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#f6f7f9;color:#1b1d22}}
 h1{{font-size:1.1rem}}.n{{font-size:.85rem;opacity:.7;margin:-6px 0 12px}}
-.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px}}
-.g a{{position:relative;display:block;aspect-ratio:1;overflow:hidden;border-radius:8px;background:#ddd}}
+.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px 6px}}
+.g figure{{margin:0;min-width:0}}.g a.t{{position:relative;display:block;aspect-ratio:1;overflow:hidden;border-radius:8px;background:#ddd}}
+figcaption{{display:flex;align-items:center;gap:4px;font-size:.75rem;padding:3px 2px 0;opacity:.8}}
+figcaption span{{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.dl{{color:inherit;text-decoration:none;font-size:1rem;padding:0 4px}}.n a{{color:inherit}}
+.len{{position:absolute;right:6px;bottom:6px;color:#fff;background:rgba(0,0,0,.6);border-radius:4px;padding:1px 5px;font-size:.75rem}}
 .g img,.g video{{width:100%;height:100%;object-fit:cover;display:block}}
 .play,.badge{{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.55);border-radius:50%}}
 .play{{left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;font-size:18px;padding-left:3px;box-sizing:border-box}}
@@ -146,8 +177,8 @@ h1{{font-size:1.1rem}}.n{{font-size:.85rem;opacity:.7;margin:-6px 0 12px}}
 #lb .bar{{display:flex;align-items:center;gap:12px;padding:10px 12px;font-size:.9rem}}#lb .bar span{{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 #lb button,#lb .bar a{{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:1rem;text-decoration:none;cursor:pointer}}
 #lb .nav{{position:absolute;top:50%;transform:translateY(-50%);font-size:1.6rem;padding:14px 10px}}#lb .p{{left:6px}}#lb .x{{right:6px}}
-@media (prefers-color-scheme: dark){{body{{background:#14161a;color:#e8eaee}}.g a{{background:#2a2e36}}.file span:not(.badge){{color:#e8eaee}}}}</style>
-</head><body><h1>{html.escape(title)}</h1><p class="n">{len(files)} {"Datei" if len(files) == 1 else "Dateien"}</p>
+@media (prefers-color-scheme: dark){{body{{background:#14161a;color:#e8eaee}}.g a.t{{background:#2a2e36}}.file span:not(.badge){{color:#e8eaee}}}}</style>
+</head><body><h1>{html.escape(title)}</h1><p class="n">{head} · <a href="links.txt">alle Links</a></p>
 <div class="g">{"".join(tiles)}</div>
 <div id="lb" role="dialog" aria-modal="true"><div class="bar"><span id="lbn"></span><a id="lbd" download>⬇ Laden</a><button id="lbc" aria-label="Schließen">✕</button></div>
 <div class="st" id="lbs"></div><button class="nav p" id="lbp" aria-label="Zurück">‹</button><button class="nav x" id="lbx" aria-label="Weiter">›</button></div>
@@ -156,10 +187,10 @@ const L={data};let i=0;const $=(id)=>document.getElementById(id),lb=$("lb"),st=$
 function show(k){{i=(k+L.length)%L.length;const f=L[i];st.innerHTML="";let el;
 if(f.typ==="video"){{el=document.createElement("video");el.controls=true;el.playsInline=true;el.autoplay=true;if(f.poster)el.poster=f.poster;}}
 else el=document.createElement("img");el.src=f.src;el.alt=f.name;st.append(el);
-$("lbn").textContent=(i+1)+" / "+L.length+" · "+f.name;$("lbd").href=f.src;$("lbd").setAttribute("download",f.name);
+$("lbn").textContent=(i+1)+" / "+L.length+" · "+f.name+(f.info?" · "+f.info:"");$("lbd").href=f.src;$("lbd").setAttribute("download",f.name);
 lb.classList.add("on");if(L.length>1&&f.typ!=="video"){{const n=L[(i+1)%L.length];if(n.typ!=="video")new Image().src=n.src;}}}}
 function close(){{lb.classList.remove("on");st.innerHTML="";}}
-document.querySelectorAll(".g a[data-i]").forEach(a=>a.addEventListener("click",e=>{{e.preventDefault();show(+a.dataset.i);}}));
+document.querySelectorAll(".g a.t[data-i]").forEach(a=>a.addEventListener("click",e=>{{e.preventDefault();show(+a.dataset.i);}}));
 $("lbc").onclick=close;$("lbp").onclick=()=>show(i-1);$("lbx").onclick=()=>show(i+1);
 document.addEventListener("keydown",e=>{{if(!lb.classList.contains("on"))return;if(e.key==="Escape")close();
 else if(e.key==="ArrowLeft")show(i-1);else if(e.key==="ArrowRight")show(i+1);}});
@@ -357,6 +388,8 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
                         break
                     entry = {"asset": it["id"], "name": name, "groesse": size, "bild": it.get("typ") != "video",
                              "url": target.url(sub, name)}
+                    if it.get("dauer_s"):
+                        entry["dauer_s"] = it["dauer_s"]
                     if thumb:
                         entry_thumb = _upload_thumb(conn[0], thumb, it, folder, name, made_preview_dir)
                         if entry_thumb:
@@ -424,6 +457,29 @@ def repair_folder(target: FtpTarget, folder: str, title: str, files: list[dict[s
             ftp.quit()
         except (OSError, EOFError, ftplib.Error):
             ftp.close()
+
+
+def refresh_folder(target: FtpTarget, folder: str, title: str, files: list[dict[str, Any]],
+                   thumb: Callable[[dict[str, Any]], tuple[bytes, str]] | None = None) -> int:
+    """Galerie neu schreiben, vorher fehlende Vorschaubilder nachladen (``files`` werden dabei ergänzt).
+    Gibt die Zahl der nachgeladenen Vorschaubilder zurück."""
+    ftp = target.connect()
+    added, dir_ok = 0, False
+    try:
+        for f in files:
+            if thumb and not f.get("vorschau"):
+                rel = _upload_thumb(ftp, thumb, {"id": f["asset"], **f}, folder, f["name"], dir_ok)
+                if rel:
+                    f["vorschau"], dir_ok, added = rel, True, added + 1
+        _write_index(ftp, target, folder, title, files)
+    except (OSError, EOFError, ftplib.Error) as exc:
+        raise UploadError(f"FTP: {exc}") from exc
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, EOFError, AttributeError, ftplib.Error):
+            ftp.close()
+    return added
 
 
 def delete_batch(target: FtpTarget, batch: dict[str, Any], remaining: list[dict[str, Any]] | None = None) -> int:

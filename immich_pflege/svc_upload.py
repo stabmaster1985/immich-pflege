@@ -12,8 +12,9 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .client import ImmichError
-from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, repair_folder,
-                        test_target, upload_batch)
+from .models import parse_duration
+from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, refresh_folder,
+                        repair_folder, test_target, upload_batch)
 from .svc_base import ActionError, NotConfigured
 
 log = logging.getLogger(__name__)
@@ -95,7 +96,7 @@ class UploadMixin:
                     info = self._asset_info(aid) if a is None else {
                         "id": aid, "dateiname": a.file_name, "typ": "video" if a.type == "VIDEO" else "foto",
                         "benutzer": a.owner, "aufnahme": a.local_dt.isoformat(sep=" ") if a.local_dt else None,
-                        "groesse": a.file_size}
+                        "groesse": a.file_size, "dauer_s": round(a.duration_ms / 1000) if a.duration_ms else None}
                     if info:  # None: nach dem letzten Einlesen dazugekommen und nicht abrufbar
                         ev["medien"][aid] = info
         out = []
@@ -115,7 +116,8 @@ class UploadMixin:
             return {"id": asset_id, "dateiname": raw.get("originalFileName") or asset_id,
                     "typ": "video" if raw.get("type") == "VIDEO" else "foto", "benutzer": owner,
                     "aufnahme": (raw.get("localDateTime") or "")[:16].replace("T", " ") or None,
-                    "groesse": (raw.get("exifInfo") or {}).get("fileSizeInByte")}
+                    "groesse": (raw.get("exifInfo") or {}).get("fileSizeInByte"),
+                    "dauer_s": round(d / 1000) if (d := parse_duration(raw.get("duration"))) else None}
         return None
 
     def _uploaded_by_folder(self) -> dict[str, set[str]]:
@@ -349,6 +351,45 @@ class UploadMixin:
             raise ActionError(str(exc)) from exc
         store.mark_deleted(batch_id)
         return {"geloescht": n}
+
+    def refresh_gallery(self, batch_id: str) -> dict[str, Any]:
+        """Galerie des Ordners neu schreiben: fehlende Vorschaubilder und Videolängen nachtragen (für Galerien
+        aus älteren Versionen)."""
+        store = self.upload_store()
+        batch = store.get(batch_id)
+        if batch is None or batch.get("geloescht"):
+            raise ActionError("Durchgang nicht gefunden oder schon gelöscht")
+        if not _upload_lock.acquire(blocking=False):
+            raise ActionError("Es wird gerade hochgeladen – bitte danach")
+        try:
+            folder = batch["ordner"]
+            mine = [b for b in reversed(store.batches) if b["ordner"] == folder and not b.get("geloescht")]
+            files = [f for b in mine for f in b["dateien"]]
+            lib = self.cached_library()
+            owner: dict[str, str] = {}
+            for f in files:
+                a = lib.assets.get(f["asset"]) if lib else None
+                if a is not None:
+                    owner[f["asset"]] = a.owner
+                    if not f.get("bild") and not f.get("dauer_s") and a.duration_ms:
+                        f["dauer_s"] = round(a.duration_ms / 1000)
+
+            def thumb(it: dict[str, Any]):
+                client = self.clients.get(owner.get(it["id"], "")) or next(iter(self.clients.values()))
+                return client.thumbnail(it["id"], "thumbnail")
+
+            try:
+                added = refresh_folder(self.ftp_target(), folder, batch.get("event") or batch.get("titel") or "", files, thumb)
+            except UploadError as exc:
+                raise ActionError(str(exc)) from exc
+            for b in mine:
+                if b["dateien"] and not b.get("galerie"):
+                    b["galerie"] = self.ftp_target().url(folder.rstrip("/").rsplit("/", 1)[-1], "index.html")
+                b.pop("galerie_fehlt", None)
+                store.save(b)
+            return {"dateien": len(files), "vorschauen_nachgeladen": added, "galerie": batch.get("galerie")}
+        finally:
+            _upload_lock.release()
 
     def test_upload(self, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         try:

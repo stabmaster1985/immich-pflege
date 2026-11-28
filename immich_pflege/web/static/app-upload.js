@@ -166,7 +166,10 @@ function renderUploads() {
       ...r.durchgaenge.map((b) => h("details", { class: "card upl-batch" + (b.geloescht ? " gone" : "") },
         h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")),
         b.geloescht ? null : linkBox(b),
-        b.geloescht ? null : h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn small danger", onclick: (e) => deleteUpload(b, e.currentTarget) }, "Diese Dateien vom Server löschen")))));
+        b.geloescht ? null : h("div", { class: "row-gap" },
+          h("button", { type: "button", class: "btn small", title: "Galerie neu schreiben, fehlende Vorschaubilder und Videolängen nachtragen",
+            onclick: (e) => refreshGallery(b, e.currentTarget) }, "Galerie auffrischen"),
+          h("button", { type: "button", class: "btn small danger", onclick: (e) => deleteUpload(b, e.currentTarget) }, "Diese Dateien vom Server löschen")))));
   }
   box.replaceChildren(...parts.filter(Boolean));
 }
@@ -196,6 +199,15 @@ async function uploadNow(ev, btn) {
     window.scrollTo(0, 0);
     pollUpload();
   } catch (e) { toast(e.message, true); busy(btn, false); }
+}
+
+async function refreshGallery(b, btn) {
+  busy(btn, true);
+  try {
+    const r = await api(`api/upload/${b.id}/galerie`, { method: "POST" });
+    toast(`Galerie neu geschrieben (${n(r.dateien, "Datei", "Dateien")}` + (r.vorschauen_nachgeladen ? `, ${r.vorschauen_nachgeladen} Vorschaubilder nachgeladen)` : ")"));
+  } catch (e) { toast(e.message, true); }
+  busy(btn, false);
 }
 
 async function deleteUpload(b, btn) {
