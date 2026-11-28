@@ -95,13 +95,14 @@ sudo ./updater/install.sh --entfernen
 
 Bringt ein Update eine neue Fassung des Dienstes mit, übernimmt er sie beim Umschalten selbst. Der Container bekommt dafür **keine** Rechte am Docker-Host. App und Dienst tauschen nur Dateien in `data/updater/` aus (Auftrag `request.json`, Stand `status.json`, Protokoll `update.log`).
 
-**Eigene Anpassungen** (anderer Port, zusätzliche Volumes, Umgebungsvariablen) gehören nicht in die `docker-compose.yml`, sondern in eine `docker-compose.override.yml` daneben oder in die `.env`. Docker Compose liest die Override-Datei automatisch, und sie ist nicht im Repository, deshalb kommt ihr kein Update in die Quere. Beispiel:
+**Eigene Anpassungen** gehören nicht in die `docker-compose.yml`, denn die ändert sich mit Updates. Einfache Werte (z. B. `PFLEGE_PORT=8080`, `FTP_HOST`, `WEB_PASSWORD`) kommen in die `.env`. Alles andere, etwa API-Keys oder zusätzliche Volumes, kommt in eine `docker-compose.override.yml` daneben. Docker Compose liest sie automatisch, und sie ist nicht im Repository, deshalb kommt ihr kein Update in die Quere. Beispiel:
 
 ```yaml
 services:
   immich-pflege:
-    ports: !override
-      - "8080:2222"
+    environment:
+      IMMICH_KEY_FRANK: "..."
+      IMMICH_KEY_JULIA: "..."
 ```
 
 Hast du die `docker-compose.yml` trotzdem direkt geändert, legt der Dienst die Änderungen beim Umschalten beiseite und spielt sie danach wieder ein. Ändert das Update dieselben Zeilen, schaltet er nicht um und meldet die Datei. Dann die Anpassung in die Override-Datei übertragen und die Datei mit `git checkout -- docker-compose.yml` zurücksetzen.
