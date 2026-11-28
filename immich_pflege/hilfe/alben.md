@@ -90,7 +90,7 @@ Unter **Alben → Hochladen** lädt das Tool Fotos und Videos aus Immich auf dei
 
 Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
 
-**Auf dem Server** entsteht je Album ein Ordner, z. B. `/fotos/Geburtstag_Oma/`, mit den Dateien, `index.html` (Galerie: Bilder als Kacheln, Videos abspielbar) und `links.txt`. Kommen später Fotos dazu, landen sie im selben Ordner und die Galerie wächst mit – der Galerie-Link bleibt gleich.
+**Auf dem Server** entsteht je Album ein Ordner, z. B. `/fotos/Geburtstag_Oma/`, mit den Dateien, `index.html`, `links.txt` und `vorschau/` (kleine Vorschaubilder). Die **Galerie** zeigt Fotos und Videos als Kacheln (Videos mit Standbild und ▶). Ein Tipp öffnet den **Bildbetrachter**: wischen oder Pfeiltasten für das nächste Bild, Videos spielen dort ab, „⬇ Laden“ speichert die Datei. Die Galerie entsteht **schon nach der ersten Datei** und wächst während des Hochladens mit – den Link kannst du also gleich verschicken. Kommen später Fotos dazu, landen sie im selben Ordner und die Galerie wächst mit – der Galerie-Link bleibt gleich.
 
 **Während des Hochladens** zeigt eine Karte den Fortschritt: wie viele Medien schon oben sind, die aktuelle Datei, das Tempo und die **geschätzte Restzeit** (nach Dateigröße gerechnet, ein großes Video zählt also mehr als ein Foto). Vorher nennt die Rückfrage die ungefähre Datenmenge. Das Hochladen läuft **auf dem Server** – du kannst die Seite schließen; oben neben dem Stand zeigt „📤 5/12“, dass noch hochgeladen wird. **Abbrechen** hört nach der aktuellen Datei auf; was schon oben ist, bleibt samt Galerie, der Rest wartet im Album.
 

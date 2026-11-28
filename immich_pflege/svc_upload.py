@@ -269,13 +269,19 @@ class UploadMixin:
                 client = self.clients.get(it["benutzer"]) or next(iter(self.clients.values()))
                 return download(client, it["id"], fmt, it["typ"] == "video", path)
 
+            def thumb(it: dict[str, Any]):
+                client = self.clients.get(it["benutzer"]) or next(iter(self.clients.values()))
+                return client.thumbnail(it["id"], "thumbnail")
+
             batches = []
             for i, ev in enumerate(events, 1):
                 if _progress.get("abbrechen"):
                     break
                 base_done = _progress["fertig"]
                 base_bytes = _progress["bytes_gesamt"]
-                _progress.update(event_nr=i, event=ev["event"], event_medien=len(ev["medien"]))
+                _progress.update(event_nr=i, event=ev["event"], event_medien=len(ev["medien"]),
+                                 galerie=next((b["galerie"] for b in store.batches if b["ordner"].rstrip("/").endswith("/" + ev["ordner"])
+                                               and not b.get("geloescht") and b.get("galerie")), None))
                 base_orig = _progress["orig_fertig"]
                 sizes = [m.get("groesse") or 0 for m in ev["medien"]]
 
@@ -298,7 +304,7 @@ class UploadMixin:
                 try:
                     upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous,
                                  progress=progress, cancelled=lambda: bool(_progress.get("abbrechen")),
-                                 batch=batch, saved=store.save)
+                                 batch=batch, saved=store.save, thumb=thumb)
                 except UploadError as exc:
                     store.discard_empty(batch)
                     raise ActionError(str(exc)) from exc

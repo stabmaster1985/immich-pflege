@@ -19,6 +19,7 @@ import posixpath
 import re
 import tempfile
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -100,32 +101,71 @@ def safe_name(name: str, taken: set[str]) -> str:
     return candidate
 
 
+PREVIEW_DIR = "vorschau"  # kleine Vorschaubilder je Datei (Kacheln, Standbild der Videos)
+_VIEWABLE_IMG = ("jpg", "jpeg", "png", "webp", "gif", "avif")
+_VIEWABLE_VID = ("mp4", "mov", "m4v", "webm")
+
+
 def gallery_html(title: str, files: list[dict[str, Any]]) -> str:
-    """Einfache Galerie ohne externe Dateien: Bilder als Kacheln, Videos und Rest als Link."""
-    tiles = []
+    """Galerie ohne externe Dateien: kleine Vorschaubilder als Kacheln, ein Klick öffnet den Bildbetrachter
+    (Wischen, Pfeiltasten, Esc). Videos mit Standbild und ▶. Was kein Browser zeigt (HEIC/RAW), als Download.
+    Ohne JavaScript führen die Kacheln einfach zur Datei."""
+    tiles, items = [], []
     for f in files:
         name = html.escape(f["name"])
         href = quote(f["name"])
+        thumb = quote(f["vorschau"], safe="/") if f.get("vorschau") else None
         ext = f["name"].rpartition(".")[2].lower()
-        if f.get("bild") and ext in ("jpg", "jpeg", "png", "webp", "gif", "avif"):
-            tiles.append(f'<a href="{href}"><img src="{href}" alt="{name}" loading="lazy"></a>')
-        elif not f.get("bild") and ext in ("mp4", "mov", "m4v", "webm"):
-            tiles.append(f'<figure><video src="{href}" controls preload="metadata" playsinline></video>'
-                         f'<a class="dl" href="{href}" download>{name}</a></figure>')
+        if f.get("bild") and ext in _VIEWABLE_IMG:
+            items.append({"src": href, "typ": "bild", "name": f["name"]})
+            tiles.append(f'<a href="{href}" data-i="{len(items) - 1}"><img src="{thumb or href}" alt="{name}" loading="lazy"></a>')
+        elif not f.get("bild") and ext in _VIEWABLE_VID:
+            items.append({"src": href, "typ": "video", "name": f["name"], "poster": thumb})
+            inner = (f'<img src="{thumb}" alt="{name}" loading="lazy" onerror="this.remove()">' if thumb
+                     else f'<video src="{href}#t=0.5" preload="metadata" muted playsinline></video>')
+            tiles.append(f'<a class="vid" href="{href}" data-i="{len(items) - 1}">{inner}<span class="play">▶</span></a>')
         else:  # z. B. HEIC/RAW im Original: zeigt kaum ein Browser – als Download
-            tiles.append(f'<a class="file" href="{href}" download>⬇ {name}</a>')
+            inner = f'<img src="{thumb}" alt="{name}" loading="lazy">' if thumb else f"<span>{name}</span>"
+            tiles.append(f'<a class="file" href="{href}" download title="{name}">{inner}<span class="badge">⬇</span></a>')
+    data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
 <style>body{{margin:0;padding:12px;font-family:system-ui,sans-serif;background:#f6f7f9;color:#1b1d22}}
-h1{{font-size:1.1rem}}.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px}}
-.g a{{display:block;aspect-ratio:1;overflow:hidden;border-radius:8px;background:#ddd}}
-.g img{{width:100%;height:100%;object-fit:cover}}.file{{display:flex!important;align-items:center;justify-content:center;
-padding:8px;text-align:center;color:#1b1d22;text-decoration:none;word-break:break-all}}
-figure{{margin:0;display:flex;flex-direction:column;gap:4px}}video{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:#000}}
-.dl{{font-size:.75rem;color:inherit;word-break:break-all}}
-@media (prefers-color-scheme: dark){{body{{background:#14161a;color:#e8eaee}}.file{{color:#e8eaee}}.g a{{background:#2a2e36}}}}</style>
-</head><body><h1>{html.escape(title)}</h1><div class="g">{"".join(tiles)}</div></body></html>
+h1{{font-size:1.1rem}}.n{{font-size:.85rem;opacity:.7;margin:-6px 0 12px}}
+.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px}}
+.g a{{position:relative;display:block;aspect-ratio:1;overflow:hidden;border-radius:8px;background:#ddd}}
+.g img,.g video{{width:100%;height:100%;object-fit:cover;display:block}}
+.play,.badge{{position:absolute;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.55);border-radius:50%}}
+.play{{left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;font-size:18px;padding-left:3px;box-sizing:border-box}}
+.badge{{right:6px;bottom:6px;width:28px;height:28px;font-size:14px}}
+.file span:not(.badge){{display:flex;height:100%;align-items:center;justify-content:center;padding:8px;text-align:center;word-break:break-all;font-size:.8rem;color:#1b1d22}}
+#lb{{position:fixed;inset:0;background:rgba(0,0,0,.94);display:none;flex-direction:column;z-index:9;color:#fff}}
+#lb.on{{display:flex}}#lb .st{{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;touch-action:pan-y}}
+#lb img,#lb video{{max-width:100%;max-height:100%;object-fit:contain}}
+#lb .bar{{display:flex;align-items:center;gap:12px;padding:10px 12px;font-size:.9rem}}#lb .bar span{{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+#lb button,#lb .bar a{{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:1rem;text-decoration:none;cursor:pointer}}
+#lb .nav{{position:absolute;top:50%;transform:translateY(-50%);font-size:1.6rem;padding:14px 10px}}#lb .p{{left:6px}}#lb .x{{right:6px}}
+@media (prefers-color-scheme: dark){{body{{background:#14161a;color:#e8eaee}}.g a{{background:#2a2e36}}.file span:not(.badge){{color:#e8eaee}}}}</style>
+</head><body><h1>{html.escape(title)}</h1><p class="n">{len(files)} {"Datei" if len(files) == 1 else "Dateien"}</p>
+<div class="g">{"".join(tiles)}</div>
+<div id="lb" role="dialog" aria-modal="true"><div class="bar"><span id="lbn"></span><a id="lbd" download>⬇ Laden</a><button id="lbc" aria-label="Schließen">✕</button></div>
+<div class="st" id="lbs"></div><button class="nav p" id="lbp" aria-label="Zurück">‹</button><button class="nav x" id="lbx" aria-label="Weiter">›</button></div>
+<script>
+const L={data};let i=0;const $=(id)=>document.getElementById(id),lb=$("lb"),st=$("lbs");
+function show(k){{i=(k+L.length)%L.length;const f=L[i];st.innerHTML="";let el;
+if(f.typ==="video"){{el=document.createElement("video");el.controls=true;el.playsInline=true;el.autoplay=true;if(f.poster)el.poster=f.poster;}}
+else el=document.createElement("img");el.src=f.src;el.alt=f.name;st.append(el);
+$("lbn").textContent=(i+1)+" / "+L.length+" · "+f.name;$("lbd").href=f.src;$("lbd").setAttribute("download",f.name);
+lb.classList.add("on");if(L.length>1&&f.typ!=="video"){{const n=L[(i+1)%L.length];if(n.typ!=="video")new Image().src=n.src;}}}}
+function close(){{lb.classList.remove("on");st.innerHTML="";}}
+document.querySelectorAll(".g a[data-i]").forEach(a=>a.addEventListener("click",e=>{{e.preventDefault();show(+a.dataset.i);}}));
+$("lbc").onclick=close;$("lbp").onclick=()=>show(i-1);$("lbx").onclick=()=>show(i+1);
+document.addEventListener("keydown",e=>{{if(!lb.classList.contains("on"))return;if(e.key==="Escape")close();
+else if(e.key==="ArrowLeft")show(i-1);else if(e.key==="ArrowRight")show(i+1);}});
+let x0=null;st.addEventListener("touchstart",e=>{{x0=e.touches[0].clientX;}},{{passive:true}});
+st.addEventListener("touchend",e=>{{if(x0===null)return;const d=e.changedTouches[0].clientX-x0;x0=null;if(Math.abs(d)>50)show(i+(d<0?1:-1));}});
+</script></body></html>
 """
 
 
@@ -208,11 +248,31 @@ def _connection_lost(exc: BaseException) -> bool:
     return isinstance(exc, (OSError, EOFError, ftplib.error_temp, ftplib.error_reply)) and not isinstance(exc, ftplib.error_perm)
 
 
+INDEX_EVERY = 10  # Galerie während des Hochladens alle 10 Dateien bzw. 10 Sekunden neu schreiben
+
+
+def _upload_thumb(ftp: ftplib.FTP, thumb: Callable[[dict[str, Any]], tuple[bytes, str]], it: dict[str, Any],
+                  folder: str, name: str, dir_exists: bool) -> str | None:
+    """Kleines Vorschaubild nach ``vorschau/<name>.<webp|jpg>`` – fehlt es, zeigt die Galerie das große Bild."""
+    try:
+        data, ctype = thumb(it)
+        ext = next((e for k, e in (("webp", "webp"), ("png", "png"), ("svg", "svg"), ("avif", "avif")) if k in ctype), "jpg")
+        rel = f"{PREVIEW_DIR}/{name}.{ext}"
+        if not dir_exists:
+            _makedirs(ftp, posixpath.join(folder, PREVIEW_DIR))
+        ftp.storbinary(f"STOR {posixpath.join(folder, rel)}", io.BytesIO(data))
+        return rel
+    except (ImmichError, OSError, EOFError, ftplib.Error) as exc:  # Verbindung weg: merkt die nächste Datei
+        log.info("Vorschaubild für %s fehlt: %s", name, exc)
+        return None
+
+
 def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable[[dict[str, Any], Path], tuple[Path, str | None]],
                  title: str, sub: str, previous: list[dict[str, Any]] | None = None,
                  now: datetime | None = None, progress: Callable[..., None] | None = None,
                  cancelled: Callable[[], bool] | None = None, batch: dict[str, Any] | None = None,
-                 saved: Callable[[dict[str, Any]], None] | None = None, overwrite: set[str] | None = None) -> dict[str, Any]:
+                 saved: Callable[[dict[str, Any]], None] | None = None, overwrite: set[str] | None = None,
+                 thumb: Callable[[dict[str, Any]], tuple[bytes, str]] | None = None) -> dict[str, Any]:
     """``items``: [{id, dateiname, typ}]; ``fetch`` lädt ein Medium in eine lokale Datei. Alles in den Ordner
     ``sub`` (je Event); ``previous``: dort schon hochgeladene Dateien – die Galerie zeigt alle. Ein Fehler bei
     einem Medium bricht nicht alles ab. ``progress(**felder)`` meldet den Stand je Datei und Block,
@@ -221,7 +281,11 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
     Damit nach einem Absturz oder Neustart nichts doppelt hochgeladen wird, steht jede Datei sofort nach dem
     Hochladen in ``batch`` und ``saved(batch)`` speichert ihn (``laufend`` nennt die Datei, die gerade übertragen
     wird – ein Rest davon darf beim nächsten Mal überschrieben werden: ``overwrite``). Reißt die Verbindung ab,
-    gibt es einen neuen Anlauf; klappt der nicht, bleibt der Rest für das nächste Mal im Album."""
+    gibt es einen neuen Anlauf; klappt der nicht, bleibt der Rest für das nächste Mal im Album.
+
+    ``thumb(item)`` liefert ein kleines Vorschaubild (Kachel, Standbild bei Videos) für ``vorschau/``. Die
+    Galerie entsteht schon nach der ersten Datei und wächst mit (alle INDEX_EVERY Dateien bzw. Sekunden) –
+    der Link lässt sich also schon während des Hochladens verschicken."""
     report = progress or (lambda **_: None)
     save = saved or (lambda _b: None)
     now = now or datetime.now().astimezone()
@@ -251,6 +315,8 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
         except ftplib.error_perm:
             pass
         taken -= {n.lower() for n in (overwrite or ())}
+        made_preview_dir = False
+        indexed = [-INDEX_EVERY, 0.0]  # [Dateien beim letzten Schreiben, Zeitpunkt] – erste Datei: gleich schreiben
         with tempfile.TemporaryDirectory(prefix="pflege-upload-") as tmp:
             for nr, it in enumerate(items, 1):
                 if cancelled and cancelled():
@@ -289,12 +355,26 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
                         log.warning("Hochladen %s fehlgeschlagen: %s", name, exc)
                         gone = _connection_lost(exc)
                         break
-                    files.append({"asset": it["id"], "name": name, "groesse": size, "bild": it.get("typ") != "video",
-                                  "url": target.url(sub, name)})
+                    entry = {"asset": it["id"], "name": name, "groesse": size, "bild": it.get("typ") != "video",
+                             "url": target.url(sub, name)}
+                    if thumb:
+                        entry_thumb = _upload_thumb(conn[0], thumb, it, folder, name, made_preview_dir)
+                        if entry_thumb:
+                            entry["vorschau"] = entry_thumb
+                            made_preview_dir = True
+                    files.append(entry)
                     break
                 path.unlink(missing_ok=True)
                 batch.pop("laufend", None)
                 save(batch)
+                if files and not gone and (len(files) - indexed[0] >= INDEX_EVERY or time.monotonic() - indexed[1] >= INDEX_EVERY):
+                    try:  # Galerie schon jetzt (bzw. wieder) schreiben – ein Fehler hier stört das Hochladen nicht
+                        _write_index(conn[0], target, folder, title, (previous or []) + files)
+                        indexed[:] = [len(files), time.monotonic()]
+                        batch["galerie"] = target.url(sub, "index.html")
+                        report(galerie=batch["galerie"])
+                    except (OSError, EOFError, ftplib.Error) as exc:
+                        log.info("Galerie zwischendurch nicht geschrieben: %s", exc)
                 if gone:  # Server nicht mehr erreichbar – der Rest wartet im Album aufs nächste Mal
                     batch["abgebrochen"] = "Verbindung zum FTP-Server verloren"
                     break
@@ -352,19 +432,22 @@ def delete_batch(target: FtpTarget, batch: dict[str, Any], remaining: list[dict[
     ftp = target.connect()
     n = 0
     try:
-        for name in [f["name"] for f in batch["dateien"]] + ([] if remaining else ["index.html", "links.txt"]):
+        main = {f["name"] for f in batch["dateien"]}
+        extra = [f["vorschau"] for f in batch["dateien"] if f.get("vorschau")] + ([] if remaining else ["index.html", "links.txt"])
+        for name in [*main, *extra]:
             try:
                 ftp.delete(posixpath.join(batch["ordner"], name))
-                n += 1
+                n += name in main
             except ftplib.error_perm:
                 pass  # schon weg
         if remaining:
             _write_index(ftp, target, batch["ordner"], batch.get("event") or batch["titel"], remaining)
         else:
-            try:
-                ftp.rmd(batch["ordner"])
-            except ftplib.error_perm:
-                pass
+            for d in (posixpath.join(batch["ordner"], PREVIEW_DIR), batch["ordner"]):
+                try:
+                    ftp.rmd(d)
+                except ftplib.error_perm:
+                    pass
     finally:
         try:
             ftp.quit()

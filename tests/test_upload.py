@@ -57,7 +57,9 @@ def test_upload_events_to_own_folders_with_links(web, state, ftp):
     assert [len(b["dateien"]) for b in r] == [3, 1] and not any(b["fehler"] for b in r)
     folder = root / "fotos" / "Geburtstag_Oma"
     names = sorted(p.name for p in folder.iterdir())
-    assert "index.html" in names and "links.txt" in names and len(names) == 5
+    assert "index.html" in names and "links.txt" in names and "vorschau" in names and len(names) == 6
+    assert len(list((folder / "vorschau").iterdir())) == 3  # kleine Vorschaubilder für die Kacheln
+    assert 'src="vorschau/' in (folder / "index.html").read_text()
     b = r[0]
     assert b["galerie"] == "https://example.org/fotos/Geburtstag_Oma/index.html"
     assert all(f["url"].startswith("https://example.org/fotos/Geburtstag_Oma/") for f in b["dateien"])
@@ -90,7 +92,8 @@ def test_upload_videos_and_original(web, state, ftp):
     assert "VID_0001.mov" in names and names["VID_0001.mov"]["bild"] is False
     folder = root / "fotos" / "Video-Test"
     assert (folder / "VID_0001.mov").read_bytes() == b"ORIGINAL"
-    assert '<video src="VID_0001.mov"' in (folder / "index.html").read_text()
+    page = (folder / "index.html").read_text()
+    assert 'class="vid" href="VID_0001.mov"' in page and '"poster": "vorschau/VID_0001.mov.' in page
     assert state.asset_ids_in_album(album) == {vid, pic}  # nicht herausgenommen
     t = web.post("/api/upload/test", json={}).json()
     assert t["ok"] and t["beispiel_link"].startswith("https://example.org/fotos/")
@@ -214,7 +217,7 @@ def test_crash_midway_knows_what_is_uploaded(web, state, ftp, monkeypatch):
     r = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"]
     assert len(r[0]["dateien"]) == 2
     names = sorted(p.name for p in folder.iterdir())
-    assert len(names) == 6 and "HALB.jpg" not in names  # 4 Bilder (eins heißt im Test doppelt -> -2) + Galerie
+    assert len(names) == 7 and "HALB.jpg" not in names  # 4 Bilder (eins heißt im Test doppelt -> -2), Galerie, vorschau/
     assert len((folder / "links.txt").read_text().split()) == 4  # Galerie zeigt alle
     assert state.asset_ids_in_album(album) == set()  # auch die vor dem Absturz hochgeladenen sind raus
     old = service.upload_store().get(b["id"])
@@ -229,15 +232,16 @@ def test_connection_drop_reconnects(web, state, ftp, monkeypatch):
     real, calls = ftplib.FTP.storbinary, []
 
     def flaky(self, cmd, *a, **kw):
-        calls.append(cmd)
-        if len(calls) == 2:
+        if "/vorschau/" not in cmd and not cmd.endswith((".html", ".txt")):
+            calls.append(cmd)
+        if len(calls) == 2 and "/vorschau/" not in cmd and calls.count(cmd) == 1 and cmd == calls[-1]:
             raise ConnectionResetError("Verbindung weg")
         return real(self, cmd, *a, **kw)
 
     monkeypatch.setattr(ftplib.FTP, "storbinary", flaky)
     b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
     assert len(b["dateien"]) == 3 and not b["fehler"] and b["galerie"]
-    assert len(list((root / "fotos" / "Wackel").iterdir())) == 5
+    assert len(list((root / "fotos" / "Wackel").iterdir())) == 6
 
 
 def test_server_gone_keeps_rest_for_later(web, state, ftp, monkeypatch):
@@ -271,3 +275,30 @@ def test_server_gone_keeps_rest_for_later(web, state, ftp, monkeypatch):
     root, _ = ftp
     assert len((root / "fotos" / "Weg" / "links.txt").read_text().split()) == 3
     assert state.asset_ids_in_album(album) == set()
+
+
+def test_gallery_exists_while_uploading(web, state, ftp, monkeypatch):
+    root, _ = ftp
+    import immich_pflege.svc_upload as su
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Früh", fr[:3])
+    real, calls, gate = su.download, [], threading.Event()
+
+    def slow(*a, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            gate.wait(5)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(su, "download", slow)
+    web.post("/api/upload", json={})
+    for _ in range(200):
+        p = web.get("/api/upload/status").json()
+        if p.get("galerie") and len(calls) == 3:
+            break
+        time.sleep(0.02)
+    assert p["laeuft"] and p["galerie"].endswith("/Fr%C3%BCh/index.html")  # Link schon während des Hochladens
+    assert (root / "fotos" / "Früh" / "index.html").exists()
+    gate.set()
+    assert wait_done(web)["fertig"] == 3
+    assert len((root / "fotos" / "Früh" / "links.txt").read_text().split()) == 3

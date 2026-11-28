@@ -34,6 +34,9 @@ function progressCard(p) {
       p.tempo ? ` · ${fmtSize(p.tempo)}/s` : "", p.uebertragen ? ` · ${fmtSize(p.uebertragen)} übertragen` : "",
       p.dauer_s ? ` · läuft seit ${fmtDur(p.dauer_s)}` : ""),
     h("p", { class: "muted small" }, file || "\u00a0"),
+    p.galerie ? h("div", { class: "row-gap" }, h("span", { class: "small" }, "Galerie ist schon da und wächst mit:"),
+      h("a", { href: p.galerie, target: "_blank", rel: "noopener", class: "small" }, "öffnen ↗"),
+      h("button", { type: "button", class: "btn small", onclick: () => copyText(p.galerie, "Galerie-Link") }, "Link kopieren")) : null,
     h("p", { class: "muted small" }, (p.quelle === "automatisch" ? "Automatischer Durchgang. " : "")
       + "Läuft auf dem Server – du kannst die Seite schließen, die Links stehen danach unter „Bisher hochgeladen“."),
     p.abbrechen ? null : h("div", { class: "row-gap" }, h("button", { type: "button", class: "btn small", onclick: (e) => cancelUpload(e.currentTarget) }, "Abbrechen")));
