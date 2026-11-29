@@ -918,8 +918,8 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
         return svc().delete_upload(batch_id)
 
     @app.get("/api/upload/zugriffe")
-    def upload_counts():
-        return svc().upload_counts()
+    def upload_counts(frisch: bool = False):
+        return svc().upload_counts(fresh=frisch)
 
     @app.post("/api/upload/{batch_id}/galerie")
     def upload_refresh(batch_id: str):

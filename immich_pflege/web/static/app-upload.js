@@ -9,17 +9,24 @@ async function loadUploads() {
   S.upl.prog = S.upl.data.fortschritt;
   renderUploads();
   if (S.upl.prog && S.upl.prog.laeuft) pollUpload();
-  loadUploadCounts();
+  loadUploadCounts(!!S.upl.freshCounts);  // ↻ oben: Zugriffe frisch vom Server
+  S.upl.freshCounts = false;
 }
 
 // ---- Zugriffe (zaehler.php auf dem Webserver, per FTP ausgelesen)
-async function loadUploadCounts() {
+async function loadUploadCounts(fresh = false, btn = null) {
   if (!S.upl.data || !S.upl.data.durchgaenge.some((b) => !b.geloescht)) return;
+  if (btn) busy(btn, true);
   try {
-    const c = await api("api/upload/zugriffe");
+    const c = await api("api/upload/zugriffe" + (fresh ? "?frisch=1" : ""));
     S.upl.counts = c.aktiv ? c.ordner : null;
+    S.upl.countsAt = c.stand || null;
     renderUploads();
-  } catch (_) { /* Zahlen sind nett, aber kein Muss */ }
+    if (btn) toast("Zugriffe aktualisiert");
+  } catch (e) {
+    if (btn) toast(e.message, true);  // automatisch: Zahlen sind nett, aber kein Muss
+    if (btn) busy(btn, false);
+  }
 }
 
 function uplCountsFor(ordner) {
@@ -203,6 +210,9 @@ function renderUploads() {
   if (!r.events.length) parts.push(h("p", { class: "empty" }, `Noch keine Alben zum Hochladen gefunden.`));
   if (r.durchgaenge.length) {
     parts.push(h("h2", { class: "stage-head" }, "Bisher hochgeladen"),
+      S.upl.counts ? h("div", { class: "row-gap" },
+        h("span", { class: "muted small" }, S.upl.countsAt ? `Zugriffe, Stand ${fmtDateTime(S.upl.countsAt)}` : "Zugriffe"),
+        h("button", { type: "button", class: "btn small", onclick: (e) => loadUploadCounts(true, e.currentTarget) }, "↻ Zugriffe jetzt holen")) : null,
       ...r.durchgaenge.map((b) => h("details", { class: "card upl-batch" + (b.geloescht ? " gone" : "") },
         h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")
           + (b.geloescht ? "" : uplCountsLine(uplCountsFor(b.ordner)))),

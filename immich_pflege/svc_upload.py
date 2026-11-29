@@ -73,13 +73,13 @@ class UploadMixin:
                 log.warning("Zähler-Salz nicht gespeichert: %s", exc)
         return salt
 
-    def upload_counts(self) -> dict[str, Any]:
+    def upload_counts(self, fresh: bool = False) -> dict[str, Any]:
         """Zugriffe auf die Galerien: je Ordner Besucher, Seitenaufrufe und je Datei angesehen/abgespielt/geladen."""
         if not self.settings.upload_counter:
             return {"aktiv": False, "ordner": {}}
         now = time.monotonic()
         key = str(self.settings.data_dir)
-        if _counts_cache.get("key") == key and now - _counts_cache.get("t", 0) < 60:
+        if not fresh and _counts_cache.get("key") == key and now - _counts_cache.get("t", 0) < 60:
             return _counts_cache["daten"]
         folders = list(dict.fromkeys(b["ordner"] for b in self.upload_store().batches if not b.get("geloescht") and b.get("dateien")))
         try:

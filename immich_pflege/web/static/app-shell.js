@@ -386,7 +386,7 @@ const autoMore = new IntersectionObserver((entries) => {
 ["#dup-more", "#loc-more", "#cln-more", "#alb-more"].forEach((sel) => autoMore.observe($(sel)));
 $("#tags-reload").addEventListener("click", () => loadTab("tags", true));
 $("#per-reload").addEventListener("click", () => loadTab("per", true));
-$("#upl-reload").addEventListener("click", () => loadTab("upl", true));
+$("#upl-reload").addEventListener("click", () => { S.upl.freshCounts = true; loadTab("upl", true); });
 $("#set-ftp-test").addEventListener("click", (e) => testFtp(e.currentTarget));
 $("#smart-size").addEventListener("change", (e) => { try { localStorage.setItem("pflege-ki-anzahl", e.target.value); } catch (_) { /* egal */ } });
 try { const v = localStorage.getItem("pflege-ki-anzahl"); if (v) $("#smart-size").value = v; } catch (_) { /* egal */ }
