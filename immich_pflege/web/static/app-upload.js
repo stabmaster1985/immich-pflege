@@ -9,12 +9,51 @@ async function loadUploads() {
   S.upl.prog = S.upl.data.fortschritt;
   renderUploads();
   if (S.upl.prog && S.upl.prog.laeuft) pollUpload();
+  loadUploadCounts();
+}
+
+// ---- Zugriffe (zaehler.php auf dem Webserver, per FTP ausgelesen)
+async function loadUploadCounts() {
+  if (!S.upl.data || !S.upl.data.durchgaenge.some((b) => !b.geloescht)) return;
+  try {
+    const c = await api("api/upload/zugriffe");
+    S.upl.counts = c.aktiv ? c.ordner : null;
+    renderUploads();
+  } catch (_) { /* Zahlen sind nett, aber kein Muss */ }
+}
+
+function uplCountsFor(ordner) {
+  const c = S.upl.counts;
+  if (!c) return null;
+  if (c[ordner]) return c[ordner];
+  const key = Object.keys(c).find((k) => k.replace(/\/+$/, "").endsWith("/" + ordner));
+  return key ? c[key] : null;
+}
+
+function uplCountsLine(z) {
+  if (!z) return "";
+  return ` · 👁 ${n(z.besucher, "Besucher", "Besucher")}, ${n(z.seitenaufrufe, "Aufruf", "Aufrufe")}`;
+}
+
+function uplCountsTable(b, z) {
+  if (!z || !Object.keys(z.dateien || {}).length) {
+    return z ? h("p", { class: "muted small" }, "Noch keine Bilder angesehen, Videos abgespielt oder Dateien geladen.") : null;
+  }
+  const cell = (v) => h("td", {}, v ? String(v) : "–");
+  const rows = b.dateien.map((f) => ({ f, c: z.dateien[f.name] || {} }))
+    .sort((a, x) => ((x.c.ansehen || 0) + (x.c.abspielen || 0) + (x.c.laden || 0)) - ((a.c.ansehen || 0) + (a.c.abspielen || 0) + (a.c.laden || 0)));
+  return h("table", { class: "tbl upl-counts" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Datei"), h("th", { title: "im Bildbetrachter angesehen" }, "👁"),
+      h("th", { title: "Video abgespielt" }, "▶"), h("th", { title: "heruntergeladen" }, "⬇"), h("th", {}, "zuletzt"))),
+    h("tbody", {}, rows.map(({ f, c }) => h("tr", {},
+      h("td", { title: f.name }, (f.bild ? "" : "🎬 ") + f.name), cell(c.ansehen), cell(f.bild ? 0 : c.abspielen), cell(c.laden),
+      h("td", { class: "muted" }, c.zuletzt ? fmtDateTime(c.zuletzt) : "")))));
 }
 
 // ---- Fortschritt: das Hochladen läuft auf dem Server weiter, auch wenn die Seite zu ist
 let uplTimer = null;
 
-function fmtDur(sec) {
+function fmtEta(sec) {
   if (sec == null) return "";
   if (sec < 60) return `${Math.max(1, Math.round(sec / 5) * 5)} s`;
   if (sec < 3600) return `${Math.round(sec / 60)} Min`;
@@ -30,9 +69,9 @@ function progressCard(p) {
       + (p.events_gesamt > 1 ? ` · Event ${p.event_nr} von ${p.events_gesamt}` : "") + (p.event ? ` · „${p.event}“` : "")
       + (p.fehlgeschlagen ? ` · ${p.fehlgeschlagen} fehlgeschlagen` : "")),
     h("progress", { max: 100, value: pct }),
-    h("p", { class: "small upl-eta" }, p.rest_s != null ? `Noch ca. ${fmtDur(p.rest_s)}` : "Restzeit wird berechnet …",
+    h("p", { class: "small upl-eta" }, p.rest_s != null ? `Noch ca. ${fmtEta(p.rest_s)}` : "Restzeit wird berechnet …",
       p.tempo ? ` · ${fmtSize(p.tempo)}/s` : "", p.uebertragen ? ` · ${fmtSize(p.uebertragen)} übertragen` : "",
-      p.dauer_s ? ` · läuft seit ${fmtDur(p.dauer_s)}` : ""),
+      p.dauer_s ? ` · läuft seit ${fmtEta(p.dauer_s)}` : ""),
     h("p", { class: "muted small" }, file || "\u00a0"),
     p.galerie ? h("div", { class: "row-gap" }, h("span", { class: "small" }, "Galerie ist schon da und wächst mit:"),
       h("a", { href: p.galerie, target: "_blank", rel: "noopener", class: "small" }, "öffnen ↗"),
@@ -151,7 +190,8 @@ function renderUploads() {
     parts.push(h("article", { class: "card" },
       h("div", { class: "card-head" }, h("div", {}, h("h2", {}, `📤 ${ev.event}`),
         h("span", { class: "muted" }, `Ordner „${ev.ordner}“ · ` + (ev.medien.length ? `${n(ev.medien.length, "Medium wartet", "Medien warten")}` + (videos ? ` (${videos} Videos)` : "") : "alles oben")
-          + (ev.schon_oben ? ` · ${ev.schon_oben} schon hochgeladen` : "") + (marked ? " · markiertes Album, bleibt erhalten" : "")))),
+          + (ev.schon_oben ? ` · ${ev.schon_oben} schon hochgeladen` : "") + (marked ? " · markiertes Album, bleibt erhalten" : "")
+          + (ev.galerie ? uplCountsLine(uplCountsFor(ev.ordner)) : "")))),
       ev.medien.length ? strip : null,
       ev.medien.length > 30 ? h("p", { class: "muted small" }, `… und ${ev.medien.length - 30} weitere`) : null,
       h("div", { class: "row-gap" },
@@ -164,8 +204,10 @@ function renderUploads() {
   if (r.durchgaenge.length) {
     parts.push(h("h2", { class: "stage-head" }, "Bisher hochgeladen"),
       ...r.durchgaenge.map((b) => h("details", { class: "card upl-batch" + (b.geloescht ? " gone" : "") },
-        h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")),
+        h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")
+          + (b.geloescht ? "" : uplCountsLine(uplCountsFor(b.ordner)))),
         b.geloescht ? null : linkBox(b),
+        b.geloescht ? null : uplCountsTable(b, uplCountsFor(b.ordner)),
         b.geloescht ? null : h("div", { class: "row-gap" },
           h("button", { type: "button", class: "btn small", title: "Galerie neu schreiben, fehlende Vorschaubilder und Videolängen nachtragen",
             onclick: (e) => refreshGallery(b, e.currentTarget) }, "Galerie auffrischen"),

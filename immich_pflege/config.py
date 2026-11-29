@@ -159,6 +159,7 @@ class Settings:
     upload_auto: bool = False  # alle paar Minuten selbst nachsehen
     upload_remove: bool = True  # Hochgeladenes wieder aus dem Album nehmen
     upload_notify: bool = False  # Galerie-Link per ntfy/Telegram schicken
+    upload_counter: bool = True  # Zugriffe auf die Galerien zählen (braucht PHP auf dem Webserver)
     public_url: str = ""  # Adresse dieses Tools, z. B. http://192.168.0.114:2222 (für Home Assistant)
     data_dir: Path = Path("/data")
     rules_file: Path | None = None
@@ -292,6 +293,7 @@ class Settings:
             upload_auto=pick("UPLOAD_AUTO", "upload_auto", False, lambda v: _bool(v, False)),
             upload_remove=pick("UPLOAD_REMOVE", "upload_remove", True, lambda v: _bool(v, True)),
             upload_notify=pick("UPLOAD_NOTIFY", "upload_notify", False, lambda v: _bool(v, False)),
+            upload_counter=pick("UPLOAD_COUNTER", "upload_counter", True, lambda v: _bool(v, True)),
         )
         if "update_webhook_header" not in locked and stored.get("update_webhook_header") == "":
             update["update_webhook_header"] = ""  # bewusst leer = Webhook ohne Authentifizierung
@@ -385,6 +387,7 @@ class Settings:
             "upload_auto": self.upload_auto,
             "upload_remove": self.upload_remove,
             "upload_notify": self.upload_notify,
+            "upload_counter": self.upload_counter,
         }
 
 
@@ -471,6 +474,7 @@ def update_settings(current: Settings, changes: Mapping[str, Any]) -> dict[str, 
     attempt("upload_auto", lambda v: _bool(v, False))
     attempt("upload_remove", lambda v: _bool(v, True))
     attempt("upload_notify", lambda v: _bool(v, False))
+    attempt("upload_counter", lambda v: _bool(v, True))
     if stored.get("update_webhook_header") == "" and "update_webhook_secret" not in current.locked:
         stored.pop("update_webhook_secret", None)  # ohne Header-Name kein Header-Wert
         changes = {k: v for k, v in changes.items() if k != "update_webhook_secret"}

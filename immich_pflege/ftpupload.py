@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+import httpx
+
 from .client import ImmichClient, ImmichError
 
 log = logging.getLogger(__name__)
@@ -49,6 +51,7 @@ class FtpTarget:
     directory: str = "/"
     public_url: str = ""
     timeout: float = 30
+    counter_salt: str = ""  # gesetzt: Zugriffe zählen (zaehler.php neben den Galerien)
 
     def connect(self) -> ftplib.FTP:
         try:
@@ -124,7 +127,7 @@ def _dur_text(sec: float | None) -> str:
     return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
 
 
-def gallery_html(title: str, files: list[dict[str, Any]]) -> str:
+def gallery_html(title: str, files: list[dict[str, Any]], counter_folder: str | None = None) -> str:
     """Galerie ohne externe Dateien: kleine Vorschaubilder als Kacheln, ein Klick öffnet den Bildbetrachter
     (Wischen, Pfeiltasten, Esc). Videos mit Standbild, ▶ und Länge. Unter jeder Kachel Größe und Download.
     Was kein Browser zeigt (HEIC/RAW), nur als Download. Ohne JavaScript führen die Kacheln zur Datei."""
@@ -155,6 +158,7 @@ def gallery_html(title: str, files: list[dict[str, Any]]) -> str:
     head = " · ".join(x for x in (f'{len(files)} {"Datei" if len(files) == 1 else "Dateien"}',
                                   f'{videos} {"Video" if videos == 1 else "Videos"}' if videos else "", total) if x)
     data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
+    folder = json.dumps(counter_folder, ensure_ascii=False).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
@@ -183,10 +187,16 @@ figcaption span{{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowra
 <div id="lb" role="dialog" aria-modal="true"><div class="bar"><span id="lbn"></span><a id="lbd" download>⬇ Laden</a><button id="lbc" aria-label="Schließen">✕</button></div>
 <div class="st" id="lbs"></div><button class="nav p" id="lbp" aria-label="Zurück">‹</button><button class="nav x" id="lbx" aria-label="Weiter">›</button></div>
 <script>
-const L={data};let i=0;const $=(id)=>document.getElementById(id),lb=$("lb"),st=$("lbs");
+const L={data},O={folder};let i=0;const seen=new Set();
+function z(t,f){{if(!O)return;const k=t+"|"+(f||"");if(seen.has(k))return;seen.add(k);
+const u="../{COUNTER_FILE}?o="+encodeURIComponent(O)+"&t="+t+(f?"&f="+encodeURIComponent(f):"");
+try{{if(!(navigator.sendBeacon&&navigator.sendBeacon(u)))fetch(u,{{keepalive:true}});}}catch(e){{}}}}
+z("seite");
+document.addEventListener("click",e=>{{const a=e.target.closest("a[download]");if(a&&a.getAttribute("href"))z("laden",decodeURIComponent(a.getAttribute("href")));}});const $=(id)=>document.getElementById(id),lb=$("lb"),st=$("lbs");
 function show(k){{i=(k+L.length)%L.length;const f=L[i];st.innerHTML="";let el;
-if(f.typ==="video"){{el=document.createElement("video");el.controls=true;el.playsInline=true;el.autoplay=true;if(f.poster)el.poster=f.poster;}}
-else el=document.createElement("img");el.src=f.src;el.alt=f.name;st.append(el);
+if(f.typ==="video"){{el=document.createElement("video");el.controls=true;el.playsInline=true;el.autoplay=true;if(f.poster)el.poster=f.poster;
+el.addEventListener("play",()=>z("abspielen",f.name));}}
+else{{el=document.createElement("img");z("ansehen",f.name);}}el.src=f.src;el.alt=f.name;st.append(el);
 $("lbn").textContent=(i+1)+" / "+L.length+" · "+f.name+(f.info?" · "+f.info:"");$("lbd").href=f.src;$("lbd").setAttribute("download",f.name);
 lb.classList.add("on");if(L.length>1&&f.typ!=="video"){{const n=L[(i+1)%L.length];if(n.typ!=="video")new Image().src=n.src;}}}}
 function close(){{lb.classList.remove("on");st.innerHTML="";}}
@@ -266,11 +276,77 @@ def download(client: ImmichClient, asset_id: str, fmt: str, video: bool, target:
     return target, None
 
 
+COUNTER_FILE = "zaehler.php"  # im Zielordner, neben den Galerie-Ordnern
+COUNTS_FILE = ".zugriffe.php"  # je Galerie-Ordner; beginnt mit <?php exit; ?> – im Browser nicht lesbar
+_COUNTS_EMPTY = b"<?php exit; ?>\n{}"
+
+
+def counter_php(salt: str) -> bytes:
+    src = (Path(__file__).parent / "zaehler.php").read_text(encoding="utf-8")
+    return src.replace("__SALZ__", re.sub(r"[^A-Za-z0-9]", "", salt)).encode()
+
+
+def _ensure_counter(ftp: ftplib.FTP, target: FtpTarget, folder: str) -> None:
+    """Zähl-Skript (einmal je Verbindung, so kommt auch eine neue Fassung an) und – falls noch nicht da – die
+    Zähldatei des Ordners anlegen, beschreibbar für den Webserver."""
+    if not getattr(ftp, "_pflege_zaehler", False):
+        ftp.storbinary(f"STOR {posixpath.join(posixpath.dirname(folder.rstrip('/')) or '/', COUNTER_FILE)}",
+                       io.BytesIO(counter_php(target.counter_salt)))
+        ftp._pflege_zaehler = True  # type: ignore[attr-defined]
+    path = posixpath.join(folder, COUNTS_FILE)
+    try:
+        ftp.voidcmd("TYPE I")
+        ftp.size(path)
+    except ftplib.Error:
+        ftp.storbinary(f"STOR {path}", io.BytesIO(_COUNTS_EMPTY))
+        try:
+            ftp.sendcmd(f"SITE CHMOD 666 {path}")
+        except ftplib.Error:
+            pass  # nicht jeder Server kann das – meist gehören die Dateien ohnehin dem Webserver-Benutzer
+
+
 def _write_index(ftp: ftplib.FTP, target: FtpTarget, folder: str, title: str, files: list[dict[str, Any]]) -> None:
     sub = posixpath.basename(folder)
     links = "\n".join(target.url(sub, f["name"]) or f["name"] for f in files) + "\n"
+    counting = bool(target.counter_salt)
+    if counting:
+        try:
+            _ensure_counter(ftp, target, folder)
+        except ftplib.error_perm as exc:
+            log.warning("Zähler in %s nicht angelegt: %s", folder, exc)
     ftp.storbinary(f"STOR {posixpath.join(folder, 'links.txt')}", io.BytesIO(links.encode()))
-    ftp.storbinary(f"STOR {posixpath.join(folder, 'index.html')}", io.BytesIO(gallery_html(title, files).encode()))
+    ftp.storbinary(f"STOR {posixpath.join(folder, 'index.html')}",
+                   io.BytesIO(gallery_html(title, files, sub if counting else None).encode()))
+
+
+def read_counts(target: FtpTarget, folders: list[str]) -> dict[str, dict[str, Any]]:
+    """Zugriffe je Galerie-Ordner (per FTP aus .zugriffe.php). Besucher nur als Anzahl."""
+    out: dict[str, dict[str, Any]] = {}
+    ftp = target.connect()
+    try:
+        for folder in folders:
+            buf = io.BytesIO()
+            try:
+                ftp.retrbinary(f"RETR {posixpath.join(folder, COUNTS_FILE)}", buf.write)
+            except ftplib.error_perm:
+                continue  # (noch) keine Zugriffe gezählt
+            raw = buf.getvalue().decode("utf-8", "replace")
+            try:
+                d = json.loads(raw.split("\n", 1)[1] if "\n" in raw else raw) or {}
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            out[folder] = {"seitenaufrufe": int(d.get("seite") or 0), "besucher": len(d.get("besucher") or {}),
+                           "zuletzt": d.get("zuletzt"), "dateien": d.get("dateien") or {}}
+    except (OSError, EOFError, ftplib.Error) as exc:
+        raise UploadError(f"FTP: {exc}") from exc
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, EOFError, AttributeError, ftplib.Error):
+            ftp.close()
+    return out
 
 
 def _connection_lost(exc: BaseException) -> bool:
@@ -489,7 +565,7 @@ def delete_batch(target: FtpTarget, batch: dict[str, Any], remaining: list[dict[
     n = 0
     try:
         main = {f["name"] for f in batch["dateien"]}
-        extra = [f["vorschau"] for f in batch["dateien"] if f.get("vorschau")] + ([] if remaining else ["index.html", "links.txt"])
+        extra = [f["vorschau"] for f in batch["dateien"] if f.get("vorschau")] + ([] if remaining else ["index.html", "links.txt", COUNTS_FILE])
         for name in [*main, *extra]:
             try:
                 ftp.delete(posixpath.join(batch["ordner"], name))
@@ -528,4 +604,34 @@ def test_target(target: FtpTarget) -> dict[str, Any]:
             ftp.quit()
         except (OSError, ftplib.Error):
             ftp.close()
-    return {"ok": True, "server": welcome, "ordner": target.directory, "beispiel_link": target.url("Geburtstag_Oma", "index.html")}
+    out = {"ok": True, "server": welcome, "ordner": target.directory, "beispiel_link": target.url("Geburtstag_Oma", "index.html")}
+    if target.counter_salt:
+        out["zaehler"] = test_counter(target)
+    return out
+
+
+def test_counter(target: FtpTarget) -> dict[str, Any]:
+    """Zähl-Skript ablegen und über die Web-Adresse aufrufen: läuft dort PHP, und darf es schreiben?"""
+    if not target.public_url:
+        return {"ok": False, "grund": "Ohne Web-Adresse lässt sich der Zähler nicht prüfen"}
+    ftp = target.connect()
+    try:
+        ftp.storbinary(f"STOR {posixpath.join(target.directory or '/', COUNTER_FILE)}", io.BytesIO(counter_php(target.counter_salt)))
+    except ftplib.Error as exc:
+        return {"ok": False, "grund": f"Zähl-Skript nicht abgelegt: {exc}"}
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, EOFError, AttributeError, ftplib.Error):
+            ftp.close()
+    url = target.public_url.rstrip("/") + f"/{COUNTER_FILE}?test=1"
+    try:
+        resp = httpx.get(url, timeout=10, follow_redirects=True)
+        data = resp.json() if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not data.get("ok"):
+        return {"ok": False, "grund": "Der Webserver führt kein PHP aus (oder die Web-Adresse stimmt nicht) – gezählt wird dann nicht"}
+    if not data.get("schreiben"):
+        return {"ok": False, "php": data.get("php"), "grund": "PHP läuft, darf aber im Ordner nicht schreiben – bitte Schreibrechte für den Webserver geben"}
+    return {"ok": True, "php": data.get("php")}

@@ -57,7 +57,7 @@ def test_upload_events_to_own_folders_with_links(web, state, ftp):
     assert [len(b["dateien"]) for b in r] == [3, 1] and not any(b["fehler"] for b in r)
     folder = root / "fotos" / "Geburtstag_Oma"
     names = sorted(p.name for p in folder.iterdir())
-    assert "index.html" in names and "links.txt" in names and "vorschau" in names and len(names) == 6
+    assert "index.html" in names and "links.txt" in names and "vorschau" in names and ".zugriffe.php" in names and len(names) == 7
     assert len(list((folder / "vorschau").iterdir())) == 3  # kleine Vorschaubilder für die Kacheln
     assert 'src="vorschau/' in (folder / "index.html").read_text()
     b = r[0]
@@ -218,7 +218,7 @@ def test_crash_midway_knows_what_is_uploaded(web, state, ftp, monkeypatch):
     r = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"]
     assert len(r[0]["dateien"]) == 2
     names = sorted(p.name for p in folder.iterdir())
-    assert len(names) == 7 and "HALB.jpg" not in names  # 4 Bilder (eins heißt im Test doppelt -> -2), Galerie, vorschau/
+    assert len(names) == 8 and "HALB.jpg" not in names  # 4 Bilder (eins heißt im Test doppelt -> -2), Galerie, vorschau/
     assert len((folder / "links.txt").read_text().split()) == 4  # Galerie zeigt alle
     assert state.asset_ids_in_album(album) == set()  # auch die vor dem Absturz hochgeladenen sind raus
     old = service.upload_store().get(b["id"])
@@ -242,7 +242,7 @@ def test_connection_drop_reconnects(web, state, ftp, monkeypatch):
     monkeypatch.setattr(ftplib.FTP, "storbinary", flaky)
     b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
     assert len(b["dateien"]) == 3 and not b["fehler"] and b["galerie"]
-    assert len(list((root / "fotos" / "Wackel").iterdir())) == 6
+    assert len(list((root / "fotos" / "Wackel").iterdir())) == 7
 
 
 def test_server_gone_keeps_rest_for_later(web, state, ftp, monkeypatch):
@@ -355,3 +355,72 @@ def test_links_follow_changed_public_url(web, state, ftp):
     # Galerie auffrischen schreibt auch links.txt mit den neuen Adressen
     web.post(f"/api/upload/{b['id']}/galerie")
     assert (root / "fotos" / "Umzug" / "links.txt").read_text().startswith("https://neu.example.org/bilder/fotos/Umzug/")
+
+
+@pytest.fixture
+def php_web(env, http, ftp):
+    """Wie ``web``, aber die Galerien liefert ein echter PHP-Webserver aus (für den Zugriffszähler)."""
+    import shutil
+    import socket
+    import subprocess
+    if not shutil.which("php"):
+        pytest.skip("php nicht installiert")
+    root, port = ftp
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        web_port = s.getsockname()[1]
+    proc = subprocess.Popen(["php", "-S", f"127.0.0.1:{web_port}", "-t", str(root)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+    env = {**env, "FTP_HOST": "127.0.0.1", "FTP_PORT": str(port), "FTP_USER": "pflege", "FTP_PASSWORD": "geheim",
+           "FTP_DIR": "/fotos", "FTP_PUBLIC_URL": f"http://127.0.0.1:{web_port}/fotos"}
+    try:
+        with TestClient(create_app(env, http=http, auto_scan_enabled=False)) as c:
+            c.get("/api/duplicates")
+            yield c, f"http://127.0.0.1:{web_port}/fotos"
+    finally:
+        proc.terminate()
+
+
+def test_counter_with_real_php(php_web, state, ftp):
+    import httpx
+    web, base = php_web
+    root, _ = ftp
+    vid = state.add_asset("frank", "VID_0004.MOV", "2026-07-01T10:00:00.000Z", type="VIDEO", duration="0:00:20.000")
+    pic = own(state, "frank")[0]
+    state.add_album("frank", "📤 Zaehler", [vid, pic])
+    web.post("/api/scan", json={"wait": True})
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    names = {f["name"] for f in b["dateien"]}
+    video = next(n for n in names if n.endswith(".mov"))
+    photo = next(n for n in names if not n.endswith(".mov"))
+    assert (root / "fotos" / "zaehler.php").exists() and "zaehler.php?o=" in (root / "fotos" / "Zaehler" / "index.html").read_text()
+    t = web.post("/api/upload/test", json={}).json()
+    assert t["zaehler"]["ok"] and t["zaehler"]["php"]
+
+    def hit(**q):
+        return httpx.get(f"{base}/zaehler.php", params=q, headers={"user-agent": q.pop("ua", "Test")}).status_code
+
+    assert hit(o="Zaehler", t="seite") == 200
+    assert hit(o="Zaehler", t="seite", ua="Anderes Handy") == 200
+    assert hit(o="Zaehler", t="abspielen", f=video) == 200
+    assert hit(o="Zaehler", t="laden", f=video) == 200
+    assert hit(o="Zaehler", t="ansehen", f=photo) == 200
+    # Unsinn wird abgewiesen: fremde Ordner, erfundene Dateien, Pfade nach draußen
+    assert hit(o="../..", t="seite") == 400
+    assert hit(o="Zaehler", t="laden", f="gibts-nicht.jpg") == 400
+    assert hit(o="Zaehler", t="laden", f="../zaehler.php") == 400
+    assert hit(o="Zaehler", t="hacken") == 400
+    assert httpx.get(f"{base}/Zaehler/.zugriffe.php").text == ""  # Zahlen im Browser nicht lesbar
+    c = web.get("/api/upload/zugriffe").json()
+    z = c["ordner"]["/fotos/Zaehler"]
+    assert z["seitenaufrufe"] == 2 and z["besucher"] == 2
+    assert z["dateien"][video]["abspielen"] == 1 and z["dateien"][video]["laden"] == 1
+    assert z["dateien"][photo]["ansehen"] == 1
+    raw = (root / "fotos" / "Zaehler" / ".zugriffe.php").read_text()
+    assert "127.0.0.1" not in raw  # keine IP-Adressen gespeichert
+    # neue Galerie-Fassung (Auffrischen) setzt die Zahlen nicht zurück
+    web.post(f"/api/upload/{b['id']}/galerie")
+    import immich_pflege.svc_upload as su
+    su._counts_cache.clear()
+    assert web.get("/api/upload/zugriffe").json()["ordner"]["/fotos/Zaehler"]["seitenaufrufe"] == 2

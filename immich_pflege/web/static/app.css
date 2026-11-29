@@ -652,3 +652,6 @@ dialog.review[open] { display: flex; flex-direction: column; }
 .upl-progress { border-color: var(--accent); }
 .upl-progress progress { height: 10px; }
 .upl-pill { margin-left: 8px; padding: 2px 8px; font-size: 12px; }
+.upl-counts { margin-top: 8px; table-layout: fixed; }
+.upl-counts th:first-child, .upl-counts td:first-child { width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upl-counts th:nth-child(n+2):nth-child(-n+4) { width: 11%; }

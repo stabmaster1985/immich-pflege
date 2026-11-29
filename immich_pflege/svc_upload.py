@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 import threading
 import time
 from datetime import datetime
@@ -13,8 +14,8 @@ from typing import Any, Callable
 
 from .client import ImmichError
 from .models import parse_duration
-from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, refresh_folder,
-                        repair_folder, test_target, upload_batch)
+from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, read_counts,
+                        refresh_folder, repair_folder, test_target, upload_batch)
 from .svc_base import ActionError, NotConfigured
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ _upload_lock = threading.Lock()  # nie zwei Durchgänge gleichzeitig (Knopf + au
 _progress: dict[str, Any] = {"laeuft": False}
 _stores: dict[Any, UploadStore] = {}
 _stores_lock = threading.Lock()
+_counts_cache: dict[str, Any] = {}
 
 
 def _norm(name: str) -> str:
@@ -53,7 +55,40 @@ class UploadMixin:
             raise ActionError("Noch kein FTP-Server eingetragen (⚙ Einstellungen → Hochladen per FTP)")
         return FtpTarget(host=host, port=int(o.get("ftp_port") or s.ftp_port), user=o.get("ftp_user", s.ftp_user),
                          password=o.get("ftp_password") or s.ftp_password, tls=bool(o.get("ftp_tls", s.ftp_tls)),
-                         directory=o.get("ftp_dir") or s.ftp_dir, public_url=o.get("ftp_public_url", s.ftp_public_url))
+                         directory=o.get("ftp_dir") or s.ftp_dir, public_url=o.get("ftp_public_url", s.ftp_public_url),
+                         counter_salt=self._counter_salt() if s.upload_counter else "")
+
+    def _counter_salt(self) -> str:
+        """Zufallswert dieser Installation – macht die Besucher-Kürzel im Zähler unumkehrbar."""
+        path = self.settings.data_dir / "zaehler-salz.txt"
+        try:
+            salt = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            salt = ""
+        if not salt:
+            salt = secrets.token_hex(16)
+            try:
+                path.write_text(salt, encoding="utf-8")
+            except OSError as exc:
+                log.warning("Zähler-Salz nicht gespeichert: %s", exc)
+        return salt
+
+    def upload_counts(self) -> dict[str, Any]:
+        """Zugriffe auf die Galerien: je Ordner Besucher, Seitenaufrufe und je Datei angesehen/abgespielt/geladen."""
+        if not self.settings.upload_counter:
+            return {"aktiv": False, "ordner": {}}
+        now = time.monotonic()
+        key = str(self.settings.data_dir)
+        if _counts_cache.get("key") == key and now - _counts_cache.get("t", 0) < 60:
+            return _counts_cache["daten"]
+        folders = list(dict.fromkeys(b["ordner"] for b in self.upload_store().batches if not b.get("geloescht") and b.get("dateien")))
+        try:
+            counts = read_counts(self.ftp_target(), folders) if folders else {}
+        except UploadError as exc:
+            raise ActionError(str(exc)) from exc
+        data = {"aktiv": True, "ordner": counts, "stand": _now()}
+        _counts_cache.update(key=key, t=now, daten=data)
+        return data
 
     def _event_of(self, album: dict[str, Any]) -> tuple[str, bool] | None:
         """(Event-Name, reines Hochlade-Album?) – oder None, wenn das Album nicht hochgeladen werden soll.

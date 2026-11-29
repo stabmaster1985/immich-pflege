@@ -281,6 +281,7 @@ Die API-Dokumentation zum Ausprobieren liegt unter `http://<server>:2222/api/doc
 | GET | `/api/upload` | Hochladen per FTP: Events (Alben „📤 …“ bzw. mit „#hochladen“) mit wartenden Medien und bisherige Durchgänge |
 | POST | `/api/upload` | Hochladen im Hintergrund (`ordner`: nur diese Events; ohne = alle) – antwortet sofort mit dem Fortschritt; mit `"warten": true` erst, wenn alles oben ist, dann mit Galerie und Links je Event |
 | GET | `/api/upload/status` | Fortschritt: fertig/gesamt, aktuelle Datei, Tempo (Bytes/s), geschätzte Restzeit `rest_s`, am Ende die Durchgänge |
+| GET | `/api/upload/zugriffe` | Zugriffe auf die Galerien (je Ordner Besucher, Aufrufe; je Datei angesehen/abgespielt/geladen) – braucht PHP auf dem Webserver |
 | POST | `/api/upload/{id}/galerie` | Galerie des Ordners neu schreiben (fehlende Vorschaubilder und Videolängen nachtragen) |
 | POST | `/api/upload/abbrechen` | Laufendes Hochladen nach der aktuellen Datei beenden (das Hochgeladene bleibt samt Galerie) |
 | DELETE | `/api/upload/{id}` | Dateien eines Durchgangs vom Server löschen |

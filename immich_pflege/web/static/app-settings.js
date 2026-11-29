@@ -24,6 +24,7 @@ async function loadSettings() {
   $("#set-upl-remove").checked = d.upload_remove; lock("#set-upl-remove", "upload_remove");
   $("#set-upl-auto").checked = d.upload_auto; lock("#set-upl-auto", "upload_auto");
   $("#set-upl-notify").checked = d.upload_notify; lock("#set-upl-notify", "upload_notify");
+  $("#set-upl-counter").checked = d.upload_counter; lock("#set-upl-counter", "upload_counter");
   $("#set-mqtt-host").value = d.mqtt_host; lock("#set-mqtt-host", "mqtt_host");
   $("#set-mqtt-port").value = d.mqtt_port; lock("#set-mqtt-port", "mqtt_port");
   $("#set-mqtt-user").value = d.mqtt_user; lock("#set-mqtt-user", "mqtt_user");
@@ -161,6 +162,7 @@ function readSettingsForm() {
   put("upload_remove", $("#set-upl-remove").checked);
   put("upload_auto", $("#set-upl-auto").checked);
   put("upload_notify", $("#set-upl-notify").checked);
+  put("upload_counter", $("#set-upl-counter").checked);
   put("mqtt_enabled", $("#set-mqtt-on").checked);
   put("mqtt_host", $("#set-mqtt-host").value.trim());
   put("mqtt_port", Number($("#set-mqtt-port").value) || 1883);
@@ -251,8 +253,10 @@ async function testFtp(btn) {
   if ($("#set-ftp-pass").value) body.ftp_password = $("#set-ftp-pass").value;
   try {
     const r = await api("api/upload/test", { method: "POST", body });
-    info.textContent = `✓ Anmelden, Ordner anlegen, Schreiben und Löschen klappen` + (r.beispiel_link ? ` · Links z. B. ${r.beispiel_link}` : " · ohne Web-Adresse gibt es keine Links");
-    info.className = "test-ok";
+    const z = r.zaehler;
+    info.textContent = `✓ Anmelden, Ordner anlegen, Schreiben und Löschen klappen` + (r.beispiel_link ? ` · Links z. B. ${r.beispiel_link}` : " · ohne Web-Adresse gibt es keine Links")
+      + (!z ? "" : z.ok ? ` · Zähler ✓ (PHP ${z.php})` : ` · Zähler ✗ ${z.grund}`);
+    info.className = !z || z.ok ? "test-ok" : "test-bad";
   } catch (e) { info.textContent = "✗ " + e.message; info.className = "test-bad"; } finally { busy(btn, false); }
 }
 
