@@ -482,3 +482,83 @@ def test_access_tick_needs_counter(web, state):
     w.tick()
     w.tick()  # innerhalb von 15 Minuten nicht noch einmal
     assert calls == [1]
+
+
+def test_gallery_password_and_expiry_with_php(php_web, state, ftp):
+    import httpx
+    web, base = php_web
+    root, _ = ftp
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Offen", fr[:1])
+    old = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    # Standard für neue Galerien: 30 Tage, Passwort – die vorhandene bleibt, wie sie ist
+    web.put("/api/settings", json={"upload_expiry_days": 30, "upload_gallery_password": "sommer26"})
+    assert web.get("/api/settings").json()["upload_gallery_password_gesetzt"] is True
+    assert "sommer26" not in web.get("/api/settings").text
+    state.add_album("frank", "📤 Offen", fr[1:2])
+    state.add_album("frank", "📤 Privat", fr[2:4])
+    web.post("/api/upload", json={"warten": True})
+    batches = web.get("/api/upload").json()["durchgaenge"]  # neueste zuerst, mit Links und Schutz
+    offen, privat = (next(b for b in batches if b["event"] == e) for e in ("Offen", "Privat"))
+    assert not (root / "fotos" / "Offen" / "index.php").exists() and (root / "fotos" / "Offen" / "links.txt").exists()
+    assert offen["schutz"] == {"ablauf": None, "passwort": False} and old["galerie"] == offen["galerie"]
+    p = root / "fotos" / "Privat"
+    assert (p / "index.php").exists() and (p / ".htaccess").exists() and not (p / "links.txt").exists()
+    assert privat["schutz"]["passwort"] is True and privat["schutz"]["ablauf"]
+    assert "sommer26" not in (p / "index.php").read_text() and "sommer26" not in (root.parent / "data" / "galerie-optionen.json").read_text()
+    names = [f["name"] for f in privat["dateien"]]
+    # Galerie-Link (index.html) leitet zur Passwortabfrage, die nichts verrät
+    assert "index.php" in httpx.get(privat["galerie"]).text
+    r = httpx.get(f"{base}/Privat/index.php")
+    assert r.status_code == 200 and 'type="password"' in r.text and not any(n in r.text for n in names)
+    r = httpx.post(f"{base}/Privat/index.php", data={"pw": "falsch"})
+    assert r.status_code == 403 and "stimmt nicht" in r.text
+    with httpx.Client(base_url=base) as c:
+        r = c.post("/Privat/index.php", data={"pw": "sommer26"})
+        assert r.status_code == 303 and any(k.startswith("galerie_") for k in c.cookies)
+        r = c.get("/Privat/index.php")
+        assert r.status_code == 200 and all(n in r.text for n in names) and "verfügbar bis" in r.text
+        assert "alle Links" not in r.text
+    # Zähler funktioniert auch hinter dem Passwort
+    assert httpx.get(f"{base}/zaehler.php", params={"o": "Privat", "t": "seite"}).status_code == 200
+    # Passwort entfernen: wieder normale Galerie mit Linkliste
+    r = web.post(f"/api/upload/{privat['id']}/schutz", json={"passwort_entfernen": True, "ablauf_tage": 0}).json()
+    assert r["schutz"] == {"ablauf": None, "passwort": False}
+    assert not (p / "index.php").exists() and not (p / ".htaccess").exists() and (p / "links.txt").exists()
+    assert "verfügbar bis" not in (p / "index.html").read_text() and names[0] in (p / "index.html").read_text()
+    # nachträglich für eine vorhandene Galerie: auf Wunsch
+    r = web.post(f"/api/upload/{offen['id']}/schutz", json={"passwort": "neu-1234", "ablauf": "2099-01-31"})
+    assert r.status_code == 200 and r.json()["schutz"] == {"ablauf": "2099-01-31", "passwort": True}
+    assert "31.01.2099" in (root / "fotos" / "Offen" / "index.php").read_text()
+    assert web.post(f"/api/upload/{offen['id']}/schutz", json={"passwort": "ab"}).status_code == 400
+    assert web.post(f"/api/upload/{offen['id']}/schutz", json={"ablauf": "2001-01-01"}).status_code == 400
+    # abgelaufen: Seite sagt es, das Tool löscht den Ordner
+    import json as _json
+    opts_file = root.parent / "data" / "galerie-optionen.json"
+    opts = _json.loads(opts_file.read_text())
+    opts["/fotos/Offen"]["ablauf"] = "2020-01-01"
+    opts_file.write_text(_json.dumps(opts))
+    web.post(f"/api/upload/{offen['id']}/galerie")
+    assert httpx.get(f"{base}/Offen/index.php").status_code == 410
+    svc = web.app.state.service
+    assert svc.expire_galleries() == ["Offen"]
+    assert not (root / "fotos" / "Offen").exists() and (root / "fotos" / "Privat").exists()
+    assert "/fotos/Offen" not in _json.loads(opts_file.read_text())
+    assert web.get("/api/history").json()["eintraege"][0]["titel"].startswith("⏳ Galerie „Offen“ abgelaufen")
+    assert svc.expire_galleries() == []
+
+
+def test_htaccess_rule():
+    import re
+    from immich_pflege.ftpupload import htaccess, make_password, protected_php
+    pw = make_password("x")
+    text = htaccess(pw).decode()
+    cond = re.search(r"RewriteCond %\{HTTP_COOKIE\} !(.+)", text).group(1)
+    rule = re.search(r"RewriteRule !(\S+)", text).group(1)
+    ok = f"a=1; {pw['cookie']}={pw['token']}"
+    assert re.search(cond, ok) and re.search(cond, f"{pw['cookie']}={pw['token']}")
+    assert not re.search(cond, f"{pw['cookie']}=falsch") and not re.search(cond, "")
+    assert all(re.match(rule, p) for p in ("", "index.php", "index.html"))  # erlaubt
+    assert not any(re.match(rule, p) for p in ("a.jpg", "vorschau/a.jpg", "index.php.bak"))  # gesperrt
+    php = protected_php(pw, None, "O'Brien \\ <b>", "<html>").decode()
+    assert "$titel = 'O&#x27;Brien \\\\ &lt;b&gt;';" in php and php.endswith("?>\n<html>")

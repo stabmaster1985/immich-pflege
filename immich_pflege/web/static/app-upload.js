@@ -140,6 +140,64 @@ async function copyText(text, label) {
   toast(`${label} kopiert`);
 }
 
+// Ablauf und Passwort je Galerie (gilt für den ganzen Ordner)
+function uplProtectText(sch) {
+  if (!sch) return "";
+  return (sch.passwort ? " · 🔒 mit Passwort" : "") + (sch.ablauf ? ` · ⏳ bis ${new Date(sch.ablauf + "T12:00").toLocaleDateString("de-DE")}` : "");
+}
+
+async function protectGallery(b, btn) {
+  const sch = b.schutz || {};
+  const when = h("select", {},
+    h("option", { value: "keep" }, sch.ablauf ? `bleibt: bis ${new Date(sch.ablauf + "T12:00").toLocaleDateString("de-DE")}` : "bleibt: läuft nicht ab"),
+    h("option", { value: "0" }, "läuft nicht ab"),
+    ...[7, 14, 30, 90, 365].map((d) => h("option", { value: String(d) }, `in ${d} Tagen löschen`)),
+    h("option", { value: "datum" }, "an einem Datum löschen …"));
+  const date = h("input", { type: "date", hidden: true, min: new Date().toISOString().slice(0, 10) });
+  when.onchange = () => { date.hidden = when.value !== "datum"; };
+  const pw = h("input", { type: "password", autocomplete: "new-password", placeholder: sch.passwort ? "leer = bleibt" : "leer = ohne Passwort" });
+  const drop = h("input", { type: "checkbox" });
+  const ok = await confirmDialog({
+    title: `🔒 Schutz & Ablauf: ${b.event || b.titel}`,
+    body: [
+      h("label", { class: "f" }, "Ablauf", when, date),
+      h("p", { class: "muted small" }, "Am Ablauftag löscht das Tool die Galerie samt Dateien vom Server (stündliche Prüfung). Besucher sehen das Datum auf der Seite."),
+      h("label", { class: "f" }, sch.passwort ? "Neues Passwort" : "Passwort", pw),
+      sch.passwort ? h("label", { class: "toggle" }, drop, " Passwort entfernen (Galerie wieder für alle mit dem Link)") : null,
+      h("p", { class: "muted small" }, "Mit Passwort fragt die Galerie danach (braucht PHP auf dem Webserver) und merkt sich die Freigabe 30 Tage. Bei Apache sind dann auch die Dateien selbst gesperrt; der Galerie-Link bleibt gleich. Gilt für den ganzen Ordner."),
+    ].filter(Boolean),
+    okLabel: "Übernehmen",
+  });
+  if (!ok) return;
+  const body = {};
+  if (when.value === "datum") {
+    if (!date.value) { toast("Bitte ein Datum wählen", true); return; }
+    body.ablauf = date.value;
+  } else if (when.value !== "keep") body.ablauf_tage = Number(when.value);
+  if (drop.checked) body.passwort_entfernen = true;
+  else if (pw.value.trim()) body.passwort = pw.value.trim();
+  if (!Object.keys(body).length) return;
+  busy(btn, true);
+  try {
+    await api(`api/upload/${b.id}/schutz`, { method: "POST", body });
+    toast("Galerie neu geschrieben");
+    await loadUploads();
+  } catch (e) { toast(e.message, true); busy(btn, false); }
+}
+
+// QR-Code zum Galerie-Link: zum Abscannen vom Bildschirm oder als Bild zum Ausdrucken/Weiterschicken
+function showQr(url, title) {
+  const src = "api/qr?text=" + encodeURIComponent(url);
+  confirmDialog({
+    title: "QR-Code: " + title,
+    body: [h("img", { src, alt: "QR-Code zu " + url, class: "qr-img" }),
+      h("p", { class: "muted small qr-url" }, url),
+      h("a", { href: src + "&format=png", download: `QR ${title}.png`, class: "btn small" }, "Als Bild speichern")],
+    okLabel: "Schließen",
+    cancel: false,
+  });
+}
+
 function linkBox(b) {
   const links = b.dateien.map((f) => f.url).filter(Boolean);
   const all = (b.galerie ? `Galerie: ${b.galerie}\n\n` : "") + links.join("\n");
@@ -151,7 +209,8 @@ function linkBox(b) {
   return h("div", { class: "upl-links" },
     b.galerie ? h("div", { class: "row-gap" }, h("a", { href: b.galerie, target: "_blank", rel: "noopener" }, "Galerie öffnen ↗"),
       h("button", { type: "button", class: "btn small primary", onclick: () => copyText(b.galerie, "Galerie-Link") }, "Galerie-Link kopieren"),
-      h("button", { type: "button", class: "btn small", onclick: () => copyText(all, `${n(links.length, "Link", "Links")}`) }, "Alle Links kopieren"), share) : null,
+      h("button", { type: "button", class: "btn small", onclick: () => copyText(all, `${n(links.length, "Link", "Links")}`) }, "Alle Links kopieren"),
+      h("button", { type: "button", class: "btn small", onclick: () => showQr(b.galerie, b.event || b.titel) }, "QR-Code"), share) : null,
     h("textarea", { readonly: true, rows: Math.min(8, links.length + (b.galerie ? 2 : 0)), onfocus: (e) => e.target.select() }, all));
 }
 
@@ -198,14 +257,15 @@ function renderUploads() {
       h("div", { class: "card-head" }, h("div", {}, h("h2", {}, `📤 ${ev.event}`),
         h("span", { class: "muted" }, `Ordner „${ev.ordner}“ · ` + (ev.medien.length ? `${n(ev.medien.length, "Medium wartet", "Medien warten")}` + (videos ? ` (${videos} Videos)` : "") : "alles oben")
           + (ev.schon_oben ? ` · ${ev.schon_oben} schon hochgeladen` : "") + (marked ? " · markiertes Album, bleibt erhalten" : "")
-          + (ev.galerie ? uplCountsLine(uplCountsFor(ev.ordner)) : "")))),
+          + (ev.galerie ? uplProtectText(ev.schutz) + uplCountsLine(uplCountsFor(ev.ordner)) : "")))),
       ev.medien.length ? strip : null,
       ev.medien.length > 30 ? h("p", { class: "muted small" }, `… und ${ev.medien.length - 30} weitere`) : null,
       h("div", { class: "row-gap" },
         ev.medien.length ? h("button", { type: "button", class: "btn small primary", disabled: !r.eingerichtet || running,
           onclick: (e) => uploadNow(ev, e.currentTarget) }, `Hochladen (${ev.medien.length})`) : null,
         ev.galerie ? h("a", { href: ev.galerie, target: "_blank", rel: "noopener", class: "small" }, "Galerie ↗") : null,
-        ev.galerie ? h("button", { type: "button", class: "btn small", onclick: () => copyText(ev.galerie, "Galerie-Link") }, "Galerie-Link kopieren") : null)));
+        ev.galerie ? h("button", { type: "button", class: "btn small", onclick: () => copyText(ev.galerie, "Galerie-Link") }, "Galerie-Link kopieren") : null,
+        ev.galerie ? h("button", { type: "button", class: "btn small", onclick: () => showQr(ev.galerie, ev.event) }, "QR-Code") : null)));
   }
   if (!r.events.length) parts.push(h("p", { class: "empty" }, `Noch keine Alben zum Hochladen gefunden.`));
   if (r.durchgaenge.length) {
@@ -215,12 +275,14 @@ function renderUploads() {
         h("button", { type: "button", class: "btn small", onclick: (e) => loadUploadCounts(true, e.currentTarget) }, "↻ Zugriffe jetzt holen")) : null,
       ...r.durchgaenge.map((b) => h("details", { class: "card upl-batch" + (b.geloescht ? " gone" : "") },
         h("summary", {}, `${b.event || b.titel} · ${fmtDateTime(b.zeit)} · ${n(b.dateien.length, "Datei", "Dateien")}` + (b.geloescht ? " · vom Server gelöscht" : "") + (b.unvollstaendig ? " · läuft bzw. unterbrochen" : b.abgebrochen ? " · abgebrochen" : "")
-          + (b.geloescht ? "" : uplCountsLine(uplCountsFor(b.ordner)))),
+          + (b.geloescht ? "" : uplProtectText(b.schutz) + uplCountsLine(uplCountsFor(b.ordner)))),
         b.geloescht ? null : linkBox(b),
         b.geloescht ? null : uplCountsTable(b, uplCountsFor(b.ordner)),
         b.geloescht ? null : h("div", { class: "row-gap" },
           h("button", { type: "button", class: "btn small", title: "Galerie neu schreiben, fehlende Vorschaubilder und Videolängen nachtragen",
             onclick: (e) => refreshGallery(b, e.currentTarget) }, "Galerie auffrischen"),
+          h("button", { type: "button", class: "btn small", title: "Ablaufdatum und Passwort dieser Galerie",
+            onclick: (e) => protectGallery(b, e.currentTarget) }, "🔒 Schutz & Ablauf"),
           h("button", { type: "button", class: "btn small danger", onclick: (e) => deleteUpload(b, e.currentTarget) }, "Diese Dateien vom Server löschen")))));
   }
   box.replaceChildren(...parts.filter(Boolean));

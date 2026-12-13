@@ -663,3 +663,8 @@ dialog.review[open] { display: flex; flex-direction: column; }
 .health-i { flex: 0 0 auto; width: 1.3em; text-align: center; }
 .health-all summary { cursor: pointer; font-size: .9rem; }
 .health-unbekannt { color: var(--muted); }
+
+/* QR-Code zum Galerie-Link */
+.qr-img { display: block; width: min(280px, 70vw); height: auto; margin: 0 auto 8px; background: #fff; border-radius: 8px; image-rendering: pixelated; }
+.qr-url { text-align: center; word-break: break-all; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; color: inherit; }

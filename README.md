@@ -286,6 +286,10 @@ Die API-Dokumentation zum Ausprobieren liegt unter `http://<server>:2222/api/doc
 | POST | `/api/upload/abbrechen` | Laufendes Hochladen nach der aktuellen Datei beenden (das Hochgeladene bleibt samt Galerie) |
 | DELETE | `/api/upload/{id}` | Dateien eines Durchgangs vom Server löschen |
 | POST | `/api/upload/test` | FTP-Verbindung testen (Anmelden, Ordner anlegen, Probedatei) |
+| POST | `/api/upload/{id}/schutz` | Ablauf und Passwort der Galerie (ganzer Ordner): `{"ablauf_tage": 30}` bzw. `{"ablauf": "2027-01-31"}` (0/"" = nie), `{"passwort": "…"}`, `{"passwort_entfernen": true}` – die Galerie wird neu geschrieben |
+| GET | `/api/qr?text=…` | QR-Code (z. B. zum Galerie-Link) als SVG, mit `&format=png` als PNG |
+| GET | `/api/gesundheit` | Immich-Zustand: erreichbar, letzter Upload je Person, Speicher, neue Aufgaben-Fehler, Alter der Datenbank-Sicherung (alle 10 min geprüft, `?frisch=1` sofort) |
+| POST | `/api/gesundheit/quittieren` | Aktuelle Aufgaben-Fehler und Plattengröße als normal übernehmen |
 | GET | `/api/stats` | Statistik: Jahre (je Benutzer), mit `jahr` dessen Monate; Kameras, Länder, Orte, Formate, Wochentage, Stunden |
 | GET | `/api/stats/media` | Medien eines Monats (`monat=JJJJ-MM`, optional `benutzer`) |
 | GET/POST | `/api/report`, `/api/report/test` | Wochenbericht-Text bzw. Testnachricht |
@@ -374,6 +378,7 @@ Optional und standardmäßig aus: Das Tool schickt seine Kennzahlen per **MQTT**
 
   Die Zahlen kommen aus denselben Funktionen wie Oberfläche und Menüzähler: `duplikate_gruppen` = offene Gruppen (wie „offen“ bei Duplikate), `duplikate_einsparung_mb` = was der Behalten-Vorschlag frei machen würde, `ohne_ort_vorschlaege` = Medien mit Ortsvorschlag, `aufraeum_kandidaten` = Einträge unter Aufräumen, `vorgemerkt` = Einträge unter Vorgemerkt, `papierkorb` = davon in den Papierkorb, `letzte_aenderung` = letzte Übertragung an Immich laut Verlauf. Was gerade nicht bekannt ist (z. B. Alben werden nach dem Einlesen noch gelesen), steht als `null`. `status`: `ok`, `immich_nicht_erreichbar`, `noch_nicht_eingelesen` oder `nicht_eingerichtet`.
 - `immich_pflege/cmd/scan`: Knopf **„Neu scannen“** (wie `POST /api/scan`)
+- `immich_pflege/ereignis`: Ereignisse für Automationen (nicht gespeichert), z. B. `{"event_type": "problem", "id": "speicher", "titel": "Speicher", "text": "…"}` oder `{"event_type": "galerie_erster_besuch", "galerie": "Sommerfest", "link": "…", "besucher": 1, "downloads": 0}`
 - Discovery (retained) unter `homeassistant/<komponente>/immich_pflege/<objekt>/config` – neu gesendet beim Verbinden und wenn Home Assistant `homeassistant/status` = `online` meldet:
 
 | Komponente | Objekt | Name |
@@ -390,6 +395,14 @@ Optional und standardmäßig aus: Das Tool schickt seine Kennzahlen per **MQTT**
 | sensor | `version` | Version (Diagnose) |
 | binary_sensor | `immich_erreichbar` | Immich erreichbar (Verbindung) |
 | binary_sensor | `update_verfuegbar` | Update verfügbar |
+| sensor | `immich_zustand` | Immich-Zustand: `ok`, `warnung`, `fehler` (Attribut `gesundheit_meldungen`) |
+| binary_sensor | `immich_problem` | Immich-Problem (Problem, Attribut `gesundheit_meldungen`) |
+| sensor | `speicher_belegt_prozent` | Immich-Speicher belegt (%) |
+| sensor | `letzte_sicherung` | Letzte Datenbank-Sicherung (Zeitstempel, Diagnose) |
+| sensor | `letzter_upload` | Letzter Upload (Zeitstempel, Attribut `uploads` je Person) |
+| sensor | `galerie_besucher` | Galerie-Besucher, Summe (Attribut `galerien`) |
+| sensor | `galerie_downloads` | Galerie-Downloads, Summe |
+| event | `ereignis` | Ereignis: `problem`, `wieder_ok`, `galerie_erster_besuch`, `galerie_besucher`, `galerie_download` (Topic `immich_pflege/ereignis`, mit `titel`/`text` bzw. `galerie`/`link`) |
 | button | `scan` | Neu scannen |
 
 **Bewusst nicht per MQTT:** Übernehmen bzw. Löschen von Duplikaten, Orten oder Tags. Das bleibt in der Oberfläche mit Vorschau.

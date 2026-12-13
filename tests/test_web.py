@@ -451,3 +451,11 @@ def test_stats_people_heatmap_and_storage(web, state):
     sp = r["speicher"]
     assert sp["frei"] == 3_000_000_000_000 and sp["gesamt"] and len(sp["monate"]) == 12
     assert all(y["groesse"] == sum(y["groesse_je_benutzer"].values()) for y in r["jahre"])
+
+
+def test_qr_code(web):
+    r = web.get("/api/qr", params={"text": "https://example.org/fotos/Fest/index.html"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml") and "<svg" in r.text
+    png = web.get("/api/qr", params={"text": "https://example.org/x", "format": "png"})
+    assert png.status_code == 200 and png.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert web.get("/api/qr", params={"text": ""}).status_code in (400, 422)

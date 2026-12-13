@@ -17,6 +17,7 @@ dependencies = [
     "tzdata",  # Zeitzonen auch im schlanken Docker-Image
     "Pillow>=10",  # Bild-Fingerabdruck für ähnliche Duplikate
     "aiomqtt>=2.3",  # Home Assistant per MQTT (optional eingeschaltet)
+    "segno>=1.6",  # QR-Code zum Galerie-Link (reines Python, keine weiteren Abhängigkeiten)
 ]
 
 [project.optional-dependencies]

@@ -276,8 +276,9 @@ function busy(btn, on) {
   btn.classList.toggle("busy", on);
 }
 
-function confirmDialog({ title, body, okLabel = "OK", danger = false, checkLabel = null }) {
+function confirmDialog({ title, body, okLabel = "OK", danger = false, checkLabel = null, cancel = true }) {
   const dlg = $("#confirm");
+  $("#confirm-cancel").hidden = !cancel;
   $("#confirm-title").textContent = title;
   const b = $("#confirm-body");
   b.replaceChildren(...(Array.isArray(body) ? body : [body]));

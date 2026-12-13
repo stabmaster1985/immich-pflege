@@ -108,5 +108,15 @@ Teilst du das Album mit Julia, kann sie auch Fotos dazulegen.
 
 **Einrichten:** ⚙ Einstellungen → **Hochladen per FTP**: Server, Port, Benutzer, Passwort, ggf. **FTPS**, Ordner auf dem Server und die **Web-Adresse dieses Ordners** (unter der dein Webserver ihn zeigt – daraus werden die Links). **FTP testen** meldet sich an, legt den Ordner an und schreibt eine Probedatei. Auf Wunsch lädt das Tool **automatisch** hoch (alle 5 Minuten) und schickt den Galerie-Link per **ntfy/Telegram** (Kanal wie beim Wochenbericht).
 
-Wer einen Link kennt, kann die Bilder sehen – die Ordnernamen sind nicht geheim. Schütze den Ordner bei Bedarf auf dem Webserver (z. B. mit Passwort).
+**QR-Code:** Neben „Galerie-Link kopieren“ zeigt **QR-Code** den Galerie-Link zum Abscannen – z. B. vom Bildschirm mit dem Handy. **Als Bild speichern** lädt ihn als PNG zum Ausdrucken oder Weiterschicken.
+
+**Bei Zugriffen benachrichtigen:** Mit „Zugriffe zählen“ meldet das Tool auf Wunsch per ntfy/Telegram (und an Home Assistant), wenn eine Galerie **zum ersten Mal angesehen** oder **die erste Datei heruntergeladen** wurde – oder bei jedem neuen Besucher und Download (höchstens alle 15 Minuten, je Galerie eine Nachricht). Die Zahlen holt es dafür alle 15 Minuten vom Server. Beim ersten Mal merkt es sich nur den Stand: frühere Besuche lösen keine Nachrichten aus. Einstellen: ⚙ Einstellungen → Hochladen per FTP → „Bei Zugriffen benachrichtigen“.
+
+**Ablauf und Passwort** (optional, je Galerie): **🔒 Schutz & Ablauf** unter „Bisher hochgeladen“ legt fest, wann die Galerie **gelöscht** wird (in 7/14/30/90/365 Tagen oder an einem Datum) und ob sie ein **Passwort** braucht. Das gilt für den ganzen Ordner. Galerien, bei denen du nichts einstellst, bleiben, wie sie sind.
+
+- **Ablauf:** Besucher sehen „verfügbar bis …“ auf der Seite. Am Tag danach löscht das Tool die Galerie samt Dateien vom Server (stündliche Prüfung, steht im Verlauf, ggf. Nachricht per ntfy/Telegram). Läuft das Tool gerade nicht, holt es das beim nächsten Start nach; eine Galerie mit Passwort sagt ab dem Ablauftag ohnehin „nicht mehr verfügbar“.
+- **Passwort:** Die Galerie fragt danach (braucht PHP auf dem Webserver) und merkt sich die Freigabe 30 Tage. Der Galerie-Link bleibt gleich, `links.txt` entfällt. Gespeichert wird nur ein Prüfwert, nicht das Passwort selbst – das Tool zeigt es dir später also nicht mehr an. Läuft der Webserver mit **Apache**, sperrt eine `.htaccess` ohne Freigabe auch die Dateien selbst; bei anderen Webservern schützt das Passwort die Seite, und die Dateinamen kennt ohne sie niemand. **Passwort entfernen** macht die Galerie wieder für alle mit dem Link zugänglich.
+- **Für neue Galerien automatisch:** ⚙ Einstellungen → Hochladen per FTP → „Neue Galerien löschen nach (Tagen)“ und „Passwort für neue Galerien“. Das gilt nur für Ordner, in die zum ersten Mal hochgeladen wird – vorhandene Galerien werden nicht umgestellt.
+
+Ohne Passwort gilt: Wer einen Link kennt, kann die Bilder sehen – die Ordnernamen sind nicht geheim.
 

@@ -11,17 +11,19 @@ vom Server wieder löschen.
 from __future__ import annotations
 
 import ftplib
+import hashlib
 import html
 import io
 import json
 import logging
 import posixpath
 import re
+import secrets
 import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -52,6 +54,11 @@ class FtpTarget:
     public_url: str = ""
     timeout: float = 30
     counter_salt: str = ""  # gesetzt: Zugriffe zählen (zaehler.php neben den Galerien)
+    # je Galerie-Ordner (Pfad auf dem Server): {"ablauf": "JJJJ-MM-TT", "passwort": {salz, hash, token, cookie}}
+    folder_options: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def options(self, folder: str) -> dict[str, Any]:
+        return self.folder_options.get("/" + folder.strip("/")) or {}
 
     def connect(self) -> ftplib.FTP:
         try:
@@ -127,7 +134,56 @@ def _dur_text(sec: float | None) -> str:
     return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
 
 
-def gallery_html(title: str, files: list[dict[str, Any]], counter_folder: str | None = None) -> str:
+def _date_text(iso: str) -> str:
+    try:
+        return datetime.strptime(iso[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+    except ValueError:
+        return iso
+
+
+PBKDF2_ROUNDS = 100_000  # wie in galerie_schutz.php
+PROTECTED_PAGE = "index.php"
+HTACCESS = ".htaccess"
+
+
+def make_password(password: str) -> dict[str, str]:
+    """Prüfwert für das Galerie-Passwort (das Passwort selbst wird nirgends gespeichert)."""
+    salt = secrets.token_bytes(16)
+    return {"salz": salt.hex(), "hash": hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PBKDF2_ROUNDS).hex(),
+            "token": secrets.token_hex(16), "cookie": "galerie_" + secrets.token_hex(4)}
+
+
+def protected_php(pw: dict[str, str], expiry: str | None, title: str, page: str) -> bytes:
+    """index.php: fragt nach dem Passwort und zeigt danach die Galerie."""
+    src = (Path(__file__).parent / "galerie_schutz.php").read_text(encoding="utf-8")
+    clean = lambda v: re.sub(r"[^A-Za-z0-9_-]", "", v or "")  # noqa: E731
+    title_php = html.escape(title).replace("\\", "\\\\")
+    for key, val in (("__ABLAUF__", clean(expiry)), ("__SALZ__", clean(pw["salz"])), ("__HASH__", clean(pw["hash"])),
+                     ("__TOKEN__", clean(pw["token"])), ("__COOKIE__", clean(pw["cookie"])), ("__TITEL__", title_php)):
+        src = src.replace(key, val)
+    return (src + page).encode()
+
+
+def redirect_html(title: str) -> str:
+    """index.html einer geschützten Galerie: leitet zur Passwortabfrage (frühere Links bleiben gültig)."""
+    t = html.escape(title)
+    return (f'<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+            f'<meta http-equiv="refresh" content="0; url={PROTECTED_PAGE}"><title>{t}</title></head>'
+            f'<body><a href="{PROTECTED_PAGE}">{t} öffnen</a></body></html>')
+
+
+def htaccess(pw: dict[str, str]) -> bytes:
+    """Apache: Dateien der Galerie nur mit Freigabe-Cookie (andere Webserver ignorieren die Datei – dann
+    schützt das Passwort nur die Seite, die Dateinamen kennt aber niemand ohne sie)."""
+    cookie, token = re.sub(r"[^A-Za-z0-9_]", "", pw["cookie"]), re.sub(r"[^A-Za-z0-9]", "", pw["token"])
+    return ("# immich-pflege: Galerie mit Passwort – Dateien nur nach Eingabe (Apache mit mod_rewrite)\n"
+            "<IfModule mod_rewrite.c>\nRewriteEngine On\n"
+            f"RewriteCond %{{HTTP_COOKIE}} !(^|;\\s*){cookie}={token}(;|$)\n"
+            "RewriteRule !^(index\\.(php|html))?$ - [F]\n</IfModule>\n").encode()
+
+
+def gallery_html(title: str, files: list[dict[str, Any]], counter_folder: str | None = None,
+                 expiry: str | None = None, links: bool = True) -> str:
     """Galerie ohne externe Dateien: kleine Vorschaubilder als Kacheln, ein Klick öffnet den Bildbetrachter
     (Wischen, Pfeiltasten, Esc). Videos mit Standbild, ▶ und Länge. Unter jeder Kachel Größe und Download.
     Was kein Browser zeigt (HEIC/RAW), nur als Download. Ohne JavaScript führen die Kacheln zur Datei."""
@@ -157,6 +213,10 @@ def gallery_html(title: str, files: list[dict[str, Any]], counter_folder: str | 
     total = _size_text(sum(f.get("groesse") or 0 for f in files))
     head = " · ".join(x for x in (f'{len(files)} {"Datei" if len(files) == 1 else "Dateien"}',
                                   f'{videos} {"Video" if videos == 1 else "Videos"}' if videos else "", total) if x)
+    if expiry:
+        head += f" · verfügbar bis {_date_text(expiry)}"
+    if links:
+        head += ' · <a href="links.txt">alle Links</a>'
     data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
     folder = json.dumps(counter_folder, ensure_ascii=False).replace("</", "<\\/")
     return f"""<!doctype html>
@@ -182,7 +242,7 @@ figcaption span{{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowra
 #lb button,#lb .bar a{{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:1rem;text-decoration:none;cursor:pointer}}
 #lb .nav{{position:absolute;top:50%;transform:translateY(-50%);font-size:1.6rem;padding:14px 10px}}#lb .p{{left:6px}}#lb .x{{right:6px}}
 @media (prefers-color-scheme: dark){{body{{background:#14161a;color:#e8eaee}}.g a.t{{background:#2a2e36}}.file span:not(.badge){{color:#e8eaee}}}}</style>
-</head><body><h1>{html.escape(title)}</h1><p class="n">{head} · <a href="links.txt">alle Links</a></p>
+</head><body><h1>{html.escape(title)}</h1><p class="n">{head}</p>
 <div class="g">{"".join(tiles)}</div>
 <div id="lb" role="dialog" aria-modal="true"><div class="bar"><span id="lbn"></span><a id="lbd" download>⬇ Laden</a><button id="lbc" aria-label="Schließen">✕</button></div>
 <div class="st" id="lbs"></div><button class="nav p" id="lbp" aria-label="Zurück">‹</button><button class="nav x" id="lbx" aria-label="Weiter">›</button></div>
@@ -307,16 +367,37 @@ def _ensure_counter(ftp: ftplib.FTP, target: FtpTarget, folder: str) -> None:
 
 def _write_index(ftp: ftplib.FTP, target: FtpTarget, folder: str, title: str, files: list[dict[str, Any]]) -> None:
     sub = posixpath.basename(folder)
-    links = "\n".join(target.url(sub, f["name"]) or f["name"] for f in files) + "\n"
     counting = bool(target.counter_salt)
     if counting:
         try:
             _ensure_counter(ftp, target, folder)
         except ftplib.error_perm as exc:
             log.warning("Zähler in %s nicht angelegt: %s", folder, exc)
-    ftp.storbinary(f"STOR {posixpath.join(folder, 'links.txt')}", io.BytesIO(links.encode()))
-    ftp.storbinary(f"STOR {posixpath.join(folder, 'index.html')}",
-                   io.BytesIO(gallery_html(title, files, sub if counting else None).encode()))
+    opts = target.options(folder)
+    pw, expiry = opts.get("passwort"), opts.get("ablauf")
+    page = gallery_html(title, files, sub if counting else None, expiry=expiry, links=not pw)
+
+    def put(name: str, data: bytes) -> None:
+        ftp.storbinary(f"STOR {posixpath.join(folder, name)}", io.BytesIO(data))
+
+    def drop(*names: str) -> None:
+        for name in names:
+            try:
+                ftp.delete(posixpath.join(folder, name))
+            except ftplib.error_perm:
+                pass  # gab es nicht
+
+    if pw:  # Passwort: Galerie steckt in index.php, index.html leitet dorthin, keine Linkliste
+        put(PROTECTED_PAGE, protected_php(pw, expiry, title, page))
+        put(HTACCESS, htaccess(pw))
+        put("index.html", redirect_html(title).encode())
+        drop("links.txt")
+        return
+    links = "\n".join(target.url(sub, f["name"]) or f["name"] for f in files) + "\n"
+    put("links.txt", links.encode())
+    put("index.html", page.encode())
+    if opts:  # Ordner mit Einstellungen: ein früheres Passwort ggf. wieder entfernen
+        drop(PROTECTED_PAGE, HTACCESS)
 
 
 def read_counts(target: FtpTarget, folders: list[str]) -> dict[str, dict[str, Any]]:
@@ -400,7 +481,7 @@ def upload_batch(target: FtpTarget, items: list[dict[str, Any]], fetch: Callable
     batch = batch if batch is not None else {}
     batch.update({"id": batch.get("id") or uuid.uuid4().hex[:12], "zeit": now.isoformat(timespec="seconds"), "titel": title,
                   "event": title, "ordner": folder, "galerie": None, "dateien": [], "fehler": [], "unvollstaendig": True})
-    files, errors, taken = batch["dateien"], batch["fehler"], {"index.html", "links.txt"}
+    files, errors, taken = batch["dateien"], batch["fehler"], {"index.html", "links.txt", PROTECTED_PAGE, HTACCESS}
     conn = [target.connect()]
 
     def reconnect() -> bool:
@@ -565,7 +646,7 @@ def delete_batch(target: FtpTarget, batch: dict[str, Any], remaining: list[dict[
     n = 0
     try:
         main = {f["name"] for f in batch["dateien"]}
-        extra = [f["vorschau"] for f in batch["dateien"] if f.get("vorschau")] + ([] if remaining else ["index.html", "links.txt", COUNTS_FILE])
+        extra = [f["vorschau"] for f in batch["dateien"] if f.get("vorschau")] + ([] if remaining else ["index.html", "links.txt", COUNTS_FILE, PROTECTED_PAGE, HTACCESS])
         for name in [*main, *extra]:
             try:
                 ftp.delete(posixpath.join(batch["ordner"], name))

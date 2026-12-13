@@ -106,6 +106,13 @@ class UploadRequest(BaseModel):
     warten: bool = False  # true: erst antworten, wenn alles oben ist (n8n); sonst im Hintergrund
 
 
+class GalleryProtection(BaseModel):
+    ablauf: Optional[str] = None  # JJJJ-MM-TT, "" = läuft nicht ab
+    ablauf_tage: Optional[int] = None  # ab heute; 0 = läuft nicht ab (hat Vorrang vor ablauf)
+    passwort: Optional[str] = Field(None, max_length=200)  # neues Passwort; None = unverändert
+    passwort_entfernen: bool = False
+
+
 class IdList(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=5000)
 
@@ -908,8 +915,27 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
         except (ActionError, ImmichError) as exc:
             log.warning("Automatisch hochladen: %s", exc)
 
+    def expire_tick() -> None:
+        """Stündlich: abgelaufene Galerien vom Server löschen."""
+        service = svc()
+        now = time.monotonic()
+        if not service.settings.ftp_host or now - app.state.expire_checked < 3600:
+            return
+        app.state.expire_checked = now
+        try:
+            gone = service.expire_galleries()
+        except (ActionError, ImmichError) as exc:
+            log.warning("Abgelaufene Galerien: %s", exc)
+            return
+        if gone and service.settings.report_channel != "aus":
+            try:
+                post_message("⏳ Galerie abgelaufen", "Vom Server gelöscht: " + ", ".join(gone))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Ablauf-Nachricht nicht gesendet: %s", exc)
+
     app.state.upload_checked = 0.0
-    app.state.auto_scan.jobs.append(upload_tick)
+    app.state.expire_checked = float("-inf")
+    app.state.auto_scan.jobs += [upload_tick, expire_tick]
 
     @app.get("/api/upload")
     def upload_view():
@@ -945,6 +971,29 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
     @app.post("/api/upload/{batch_id}/galerie")
     def upload_refresh(batch_id: str):
         return svc().refresh_gallery(batch_id)
+
+    @app.post("/api/upload/{batch_id}/schutz")
+    def upload_protection(batch_id: str, body: GalleryProtection):
+        """Ablauf und Passwort einer Galerie ändern (gilt für den ganzen Ordner) – die Galerie wird neu geschrieben."""
+        return svc().set_gallery_protection(batch_id, ablauf=body.ablauf, ablauf_tage=body.ablauf_tage,
+                                            passwort=body.passwort, passwort_entfernen=body.passwort_entfernen)
+
+    @app.get("/api/qr")
+    def qr_code(text: str = Query(..., min_length=1, max_length=1000), format: Literal["svg", "png"] = "svg"):
+        """QR-Code (z. B. zum Galerie-Link) – als SVG zum Anzeigen oder PNG zum Speichern."""
+        try:
+            import segno
+        except ImportError:
+            return JSONResponse({"fehler": "Python-Paket segno fehlt (Image neu bauen)"}, status_code=501)
+        import io
+        buf = io.BytesIO()
+        code = segno.make(text, error="m", micro=False)
+        if format == "png":
+            code.save(buf, kind="png", scale=10, border=4)
+        else:
+            code.save(buf, kind="svg", scale=8, border=4, xmldecl=False, svgns=True, dark="#000", light="#fff")
+        return Response(buf.getvalue(), media_type="image/png" if format == "png" else "image/svg+xml",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
     @app.post("/api/upload/test")
     def upload_test(body: dict[str, Any] = Body(default_factory=dict)):

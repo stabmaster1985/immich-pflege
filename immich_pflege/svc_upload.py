@@ -4,18 +4,19 @@ Mixin der Klasse :class:`immich_pflege.service.Pflege` – nutzt deren Zustand (
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 from .client import ImmichError
 from .models import parse_duration
-from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, read_counts,
-                        refresh_folder, repair_folder, test_target, upload_batch)
+from .ftpupload import (FtpTarget, UploadError, UploadStore, delete_batch, download, folder_name, make_password,
+                        read_counts, refresh_folder, repair_folder, test_target, upload_batch)
 from .svc_base import ActionError, NotConfigured
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,11 @@ _progress: dict[str, Any] = {"laeuft": False}
 _stores: dict[Any, UploadStore] = {}
 _stores_lock = threading.Lock()
 _counts_cache: dict[str, Any] = {}
+_options_lock = threading.Lock()
+
+
+def _key(folder: str) -> str:
+    return "/" + (folder or "").strip("/")
 
 
 def _norm(name: str) -> str:
@@ -56,7 +62,126 @@ class UploadMixin:
         return FtpTarget(host=host, port=int(o.get("ftp_port") or s.ftp_port), user=o.get("ftp_user", s.ftp_user),
                          password=o.get("ftp_password") or s.ftp_password, tls=bool(o.get("ftp_tls", s.ftp_tls)),
                          directory=o.get("ftp_dir") or s.ftp_dir, public_url=o.get("ftp_public_url", s.ftp_public_url),
-                         counter_salt=self._counter_salt() if s.upload_counter else "")
+                         counter_salt=self._counter_salt() if s.upload_counter else "",
+                         folder_options=self.gallery_options())
+
+    # ------------------------------------------------- Ablauf und Passwort je Galerie
+    def gallery_options(self) -> dict[str, dict[str, Any]]:
+        """Je Galerie-Ordner Ablaufdatum und Passwort-Prüfwert (DATA_DIR/galerie-optionen.json). Galerien ohne
+        Eintrag bleiben, wie sie sind."""
+        try:
+            data = json.loads((self.settings.data_dir / "galerie-optionen.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_gallery_options(self, opts: dict[str, dict[str, Any]]) -> None:
+        path = self.settings.data_dir / "galerie-optionen.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(opts, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(path)
+
+    def _today(self) -> date:
+        return self._local_now().date()
+
+    def _local_now(self) -> datetime:
+        from zoneinfo import ZoneInfo
+        try:
+            return datetime.now(ZoneInfo(self.settings.timezone))
+        except (KeyError, ValueError):
+            return datetime.now().astimezone()
+
+    def _new_gallery_options(self, target: FtpTarget, folder: str) -> None:
+        """Erster Durchgang in einen Ordner: Ablauf und Passwort aus den Einstellungen (falls gesetzt)."""
+        s = self.settings
+        if not (s.upload_expiry_days or s.upload_gallery_password):
+            return
+        with _options_lock:
+            opts = self.gallery_options()
+            if _key(folder) in opts:
+                return
+            o: dict[str, Any] = {"seit": _now()}
+            if s.upload_expiry_days:
+                o["ablauf"] = (self._today() + timedelta(days=s.upload_expiry_days)).isoformat()
+            if s.upload_gallery_password:
+                o["passwort"] = make_password(s.upload_gallery_password)
+            opts[_key(folder)] = o
+            self._save_gallery_options(opts)
+        target.folder_options[_key(folder)] = o
+
+    def _protection(self, folder: str, opts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+        o = (opts if opts is not None else self.gallery_options()).get(_key(folder)) or {}
+        return {"ablauf": o.get("ablauf"), "passwort": bool(o.get("passwort"))}
+
+    def set_gallery_protection(self, batch_id: str, ablauf: str | None = None, ablauf_tage: int | None = None,
+                               passwort: str | None = None, passwort_entfernen: bool = False) -> dict[str, Any]:
+        """Ablauf bzw. Passwort einer Galerie ändern und die Galerie neu schreiben. ``ablauf_tage=0`` bzw.
+        ``ablauf=""``: läuft nicht ab. ``passwort=None``: Passwort bleibt, wie es ist."""
+        batch = self.upload_store().get(batch_id)
+        if batch is None or batch.get("geloescht"):
+            raise ActionError("Durchgang nicht gefunden oder schon gelöscht")
+        with _options_lock:
+            opts = self.gallery_options()
+            o = dict(opts.get(_key(batch["ordner"])) or {"seit": _now()})
+            if ablauf_tage is not None:
+                if not 0 <= ablauf_tage <= 3650:
+                    raise ActionError("Ablauf: 0 (nie) bis 3650 Tage")
+                o["ablauf"] = (self._today() + timedelta(days=ablauf_tage)).isoformat() if ablauf_tage else None
+            elif ablauf is not None:
+                if ablauf and not re.match(r"^\d{4}-\d{2}-\d{2}$", ablauf):
+                    raise ActionError("Ablauf bitte als Datum JJJJ-MM-TT")
+                if ablauf and ablauf < self._today().isoformat():
+                    raise ActionError("Das Ablaufdatum liegt in der Vergangenheit")
+                o["ablauf"] = ablauf or None
+            if passwort_entfernen:
+                o.pop("passwort", None)
+            elif passwort is not None:
+                if len(passwort.strip()) < 4:
+                    raise ActionError("Das Passwort braucht mindestens 4 Zeichen")
+                o["passwort"] = make_password(passwort.strip())
+            if not o.get("ablauf"):
+                o.pop("ablauf", None)
+            opts[_key(batch["ordner"])] = o  # bleibt auch leer stehen: beim Schreiben werden Reste entfernt
+            self._save_gallery_options(opts)
+        out = self.refresh_gallery(batch_id)
+        return {**out, "schutz": self._protection(batch["ordner"])}
+
+    def expire_galleries(self) -> list[str]:
+        """Abgelaufene Galerien samt Dateien vom Server löschen (stündlich). Gibt die Namen zurück."""
+        today = self._today().isoformat()
+        due = [f for f, o in self.gallery_options().items() if o.get("ablauf") and o["ablauf"] < today]
+        if not due or not self.settings.ftp_host:
+            return []
+        if not _upload_lock.acquire(blocking=False):
+            return []  # wird gerade hochgeladen – beim nächsten Mal
+        gone = []
+        try:
+            store = self.upload_store()
+            target = self.ftp_target()
+            for folder in due:
+                batches = [b for b in store.batches if _key(b["ordner"]) == folder and not b.get("geloescht")]
+                name = next((b.get("event") or b.get("titel") for b in batches), folder.rsplit("/", 1)[-1])
+                n = 0
+                try:
+                    for i, b in enumerate(batches):
+                        rest = [f for x in batches[i + 1:] for f in x["dateien"]]
+                        n += delete_batch(target, b, rest)
+                        store.mark_deleted(b["id"])
+                except UploadError as exc:
+                    log.warning("Abgelaufene Galerie %s nicht gelöscht: %s", folder, exc)
+                    continue
+                with _options_lock:
+                    opts = self.gallery_options()
+                    opts.pop(folder, None)
+                    self._save_gallery_options(opts)
+                if batches:
+                    self._record("upload", f"⏳ Galerie „{name}“ abgelaufen: {n} Dateien vom Server gelöscht", n,
+                                 {"rueck": [], "ordner": folder}, "automatisch")
+                log.info("Galerie %s abgelaufen: %d Dateien gelöscht", folder, n)
+                gone.append(name)
+        finally:
+            _upload_lock.release()
+        return gone
 
     def _counter_salt(self) -> str:
         """Zufallswert dieser Installation – macht die Besucher-Kürzel im Zähler unumkehrbar."""
@@ -182,7 +307,9 @@ class UploadMixin:
         s = self.settings
         store = self.upload_store()
         events = self._upload_events()
+        opts = self.gallery_options()
         for ev in events:
+            ev["schutz"] = self._protection((s.ftp_dir.rstrip("/") or "") + "/" + ev["ordner"], opts)
             for al in ev["alben"]:
                 al.pop("_oben", None)
             ev["galerie"] = next((self._links(b)["galerie"] for b in store.batches
@@ -196,7 +323,10 @@ class UploadMixin:
     def _links(self, batch: dict[str, Any]) -> dict[str, Any]:
         """Links immer aus der aktuellen „Web-Adresse dieses Ordners“ – sie lässt sich nachträglich ändern
         (die Galerie selbst verweist relativ, nur links.txt enthält feste Adressen: „Galerie auffrischen“)."""
-        if not self.settings.ftp_public_url or batch.get("geloescht"):
+        if batch.get("geloescht"):
+            return batch
+        batch = {**batch, "schutz": self._protection(batch["ordner"])}
+        if not self.settings.ftp_public_url:
             return batch
         base = "/" + (self.settings.ftp_dir or "/").strip("/")
         folder = "/" + batch["ordner"].strip("/")
@@ -369,6 +499,8 @@ class UploadMixin:
                 folder = (target.directory.rstrip("/") or "") + "/" + ev["ordner"]
                 previous = [f for b in reversed(store.batches) if b["ordner"] == folder and not b.get("geloescht")
                             for f in b["dateien"]]
+                if not previous:  # neue Galerie: Ablauf/Passwort aus den Einstellungen; vorhandene bleiben, wie sie sind
+                    self._new_gallery_options(target, folder)
                 batch: dict[str, Any] = {}
                 try:
                     upload_batch(target, ev["medien"], fetch, ev["event"], ev["ordner"], previous,
@@ -417,6 +549,11 @@ class UploadMixin:
         except UploadError as exc:
             raise ActionError(str(exc)) from exc
         store.mark_deleted(batch_id)
+        if not remaining:
+            with _options_lock:
+                opts = self.gallery_options()
+                if opts.pop(_key(batch["ordner"]), None) is not None:
+                    self._save_gallery_options(opts)
         return {"geloescht": n}
 
     def refresh_gallery(self, batch_id: str) -> dict[str, Any]:

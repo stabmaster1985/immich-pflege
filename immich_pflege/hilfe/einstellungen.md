@@ -27,6 +27,20 @@ Neue Fotos erscheinen im Tool erst nach dem Einlesen. Das geht **täglich** zu e
 - **Mindestens Medien:** Kleinere Ausflüge werden nicht vorgeschlagen (Standard 20).
 - **Zuhause:** leer = automatisch erkennen. Sonst per Ortssuche festlegen, z. B. nach einem Umzug oder für einen zweiten Wohnort.
 
+## Immich-Zustand (Wächter)
+
+Das Tool prüft alle 10 Minuten, ob mit Immich etwas nicht stimmt, und zeigt das Ergebnis oben auf der **Startseite** (aufgeklappt: alle Prüfungen, **↻ Jetzt prüfen**). Geprüft wird:
+
+- **Immich erreichbar:** antwortet der Server?
+- **Uploads je Person:** wann zuletzt etwas Neues ankam (externe Bibliotheken zählen nicht). Kommt bei jemandem länger als die eingestellten Tage nichts, scheitern Uploads vom Handy womöglich still – z. B. weil Immich auf der Platte nicht schreiben darf. Wer selten fotografiert, stellt die Grenze höher oder auf 0 (aus).
+- **Speicher:** wie voll die Platte ist, auf der Immich speichert (Warnung ab der eingestellten Grenze, Fehler ab 97 %). Ist die Platte plötzlich **viel kleiner als sonst**, ist die Upload-Platte vermutlich nicht eingebunden und Immich schreibt auf die Systemplatte – das meldet der Wächter sofort.
+- **Immich-Aufgaben:** ob seit der letzten Quittierung Aufgaben fehlgeschlagen sind (Vorschaubilder, Videos umwandeln, Gesichter …). Fehler von früher zählen nicht. **Passt so (quittieren)** übernimmt den aktuellen Stand als normal – ebenso eine bewusst getauschte, kleinere Platte.
+- **Datenbank-Sicherung:** wie alt die neueste Sicherung von Immich ist (Immich: Verwaltung → Einstellungen → Sicherung). 0 = nicht prüfen.
+
+Aufgaben und Sicherung kann Immich nur einem **Admin-API-Key** zeigen, mit den Rechten „queue.read“ (bzw. „job.read“) und „maintenance“ oder „Alle“. Fehlt das, steht dort „nur mit Admin-API-Key prüfbar“ – das ist kein Fehler.
+
+**Melden:** Mit dem Haken kommen Probleme per ntfy/Telegram (Kanal wie beim Wochenbericht) – erst, wenn ein Problem **zweimal hintereinander** auftritt (ein kurzer Neustart von Immich löst also nichts aus), und noch einmal mit „wieder in Ordnung“. In Home Assistant gibt es dafür die Sensoren **Immich-Zustand**, **Immich-Problem**, **Immich-Speicher belegt**, **Letzte Datenbank-Sicherung** und **Letzter Upload** sowie die Entität **Ereignis** für Automationen.
+
 ## Wochenbericht
 
 Einmal pro Woche eine kurze Nachricht aufs Handy: offene Duplikate, verortbare Fotos (davon sicher), Reisen ohne Album, was zum Aufräumen ansteht, falsche Zeiten und was vorgemerkt ist. Dafür braucht es kein n8n.
@@ -47,6 +61,7 @@ Optional: Das Tool schickt seine Kennzahlen (Duplikate, Fotos ohne Ort, Aufräum
 - **Adresse dieses Tools:** z. B. `http://192.168.0.114:2222` – damit führt „Gerät besuchen“ in Home Assistant hierher.
 - Gesendet wird nach jeder Änderung (Einlesen, Vormerken, Übertragen, Rückgängig) und zusätzlich alle **… Sekunden**. **Jetzt senden** schickt sofort.
 - Darunter steht, ob die Verbindung steht. Ist der Broker nicht erreichbar, versucht es das Tool im Hintergrund weiter – sonst läuft alles normal.
+- Dazu kommen der **Immich-Zustand** (siehe oben), **Galerie-Besucher** und **Galerie-Downloads** und die Entität **Ereignis**: Sie meldet `problem`, `wieder_ok`, `galerie_erster_besuch`, `galerie_besucher` und `galerie_download` – ideal als Auslöser für eigene Automationen (z. B. Licht blinken lassen, wenn Immich ein Problem hat).
 - Übernehmen, Löschen oder Taggen geht bewusst **nicht** über Home Assistant, nur hier mit Vorschau.
 
 ## Automatisch vormerken

@@ -213,7 +213,7 @@ class Health:
                 text = f"Zuletzt {age_text(now - last)}"
             late = limit and (last is None or now - last > timedelta(days=limit))
             if late:
-                text += f" – sonst bitte prüfen, ob die Handy-App noch hochlädt (Grenze: {limit} Tage)"
+                text += f" – bitte prüfen, ob die Handy-App noch hochlädt (Grenze: {limit} Tage)"
             points.append(_point(f"upload:{user}", f"Uploads von {user}", "warnung" if late else "ok", text,
                                  zeit=self._local(last)))
         out["letzter_upload"] = self._local(latest)
