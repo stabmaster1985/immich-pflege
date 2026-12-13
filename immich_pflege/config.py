@@ -76,6 +76,32 @@ def parse_webhook_url(value: Any) -> str:
     return url
 
 
+def int_range(label: str, lo: int, hi: int, zero_ok: bool = False):
+    """Parser für ganze Zahlen von ``lo`` bis ``hi`` (mit ``zero_ok`` auch 0 = aus)."""
+    def parse(value: Any) -> int:
+        try:
+            n = int(str(value).strip())
+        except ValueError as exc:
+            raise ConfigError(f"{label}: bitte eine ganze Zahl angeben (ist: {value!r})") from exc
+        if (zero_ok and n == 0) or lo <= n <= hi:
+            return n
+        raise ConfigError(f"{label}: erlaubt sind {'0 (aus) oder ' if zero_ok else ''}{lo}–{hi} (ist: {n})")
+    return parse
+
+
+parse_health_upload_days = int_range("Warnen, wenn keine Uploads seit (Tage)", 1, 30, zero_ok=True)
+parse_health_disk_percent = int_range("Warnen ab Belegung (%)", 50, 99)
+parse_health_backup_days = int_range("Warnen, wenn letzte Sicherung älter als (Tage)", 1, 30, zero_ok=True)
+parse_expiry_days = int_range("Galerien löschen nach (Tage)", 1, 3650, zero_ok=True)
+
+
+def parse_access_notify(value: Any) -> str:
+    v = str(value or "").strip().lower()
+    if v not in ("aus", "erster", "alle"):
+        raise ConfigError(f"Benachrichtigung bei Zugriffen: aus, erster oder alle (ist: {value!r})")
+    return v
+
+
 def check_user_name(name: str) -> str:
     name = (name or "").strip().lower()
     if not USER_RE.match(name):
@@ -160,6 +186,13 @@ class Settings:
     upload_remove: bool = True  # Hochgeladenes wieder aus dem Album nehmen
     upload_notify: bool = False  # Galerie-Link per ntfy/Telegram schicken
     upload_counter: bool = True  # Zugriffe auf die Galerien zählen (braucht PHP auf dem Webserver)
+    upload_access_notify: str = "erster"  # Nachricht bei Zugriffen: aus | erster (erster Besuch/Download) | alle
+    upload_expiry_days: int = 0  # neue Galerien nach so vielen Tagen löschen (0 = nie)
+    upload_gallery_password: str = ""  # Passwort für neue Galerien (leer = ohne)
+    health_upload_days: int = 3  # warnen, wenn bei jemandem so lange nichts hochgeladen wurde (0 = aus)
+    health_disk_percent: int = 90  # warnen, wenn die Immich-Platte so voll ist
+    health_backup_days: int = 2  # warnen, wenn die letzte Datenbank-Sicherung älter ist (0 = aus)
+    health_notify: bool = True  # Probleme per ntfy/Telegram melden (Kanal wie beim Wochenbericht)
     public_url: str = ""  # Adresse dieses Tools, z. B. http://192.168.0.114:2222 (für Home Assistant)
     data_dir: Path = Path("/data")
     rules_file: Path | None = None
@@ -294,6 +327,13 @@ class Settings:
             upload_remove=pick("UPLOAD_REMOVE", "upload_remove", True, lambda v: _bool(v, True)),
             upload_notify=pick("UPLOAD_NOTIFY", "upload_notify", False, lambda v: _bool(v, False)),
             upload_counter=pick("UPLOAD_COUNTER", "upload_counter", True, lambda v: _bool(v, True)),
+            upload_access_notify=pick("UPLOAD_ACCESS_NOTIFY", "upload_access_notify", "erster", parse_access_notify),
+            upload_expiry_days=pick("UPLOAD_EXPIRY_DAYS", "upload_expiry_days", 0, parse_expiry_days),
+            upload_gallery_password=pick("UPLOAD_GALLERY_PASSWORD", "upload_gallery_password", "", lambda v: str(v).strip()),
+            health_upload_days=pick("HEALTH_UPLOAD_DAYS", "health_upload_days", 3, parse_health_upload_days),
+            health_disk_percent=pick("HEALTH_DISK_PERCENT", "health_disk_percent", 90, parse_health_disk_percent),
+            health_backup_days=pick("HEALTH_BACKUP_DAYS", "health_backup_days", 2, parse_health_backup_days),
+            health_notify=pick("HEALTH_NOTIFY", "health_notify", True, lambda v: _bool(v, True)),
         )
         if "update_webhook_header" not in locked and stored.get("update_webhook_header") == "":
             update["update_webhook_header"] = ""  # bewusst leer = Webhook ohne Authentifizierung
@@ -388,6 +428,13 @@ class Settings:
             "upload_remove": self.upload_remove,
             "upload_notify": self.upload_notify,
             "upload_counter": self.upload_counter,
+            "upload_access_notify": self.upload_access_notify,
+            "upload_expiry_days": self.upload_expiry_days,
+            "upload_gallery_password_gesetzt": bool(self.upload_gallery_password),
+            "health_upload_days": self.health_upload_days,
+            "health_disk_percent": self.health_disk_percent,
+            "health_backup_days": self.health_backup_days,
+            "health_notify": self.health_notify,
         }
 
 
@@ -475,11 +522,17 @@ def update_settings(current: Settings, changes: Mapping[str, Any]) -> dict[str, 
     attempt("upload_remove", lambda v: _bool(v, True))
     attempt("upload_notify", lambda v: _bool(v, False))
     attempt("upload_counter", lambda v: _bool(v, True))
+    attempt("upload_access_notify", parse_access_notify)
+    attempt("upload_expiry_days", parse_expiry_days)
+    attempt("health_upload_days", parse_health_upload_days)
+    attempt("health_disk_percent", parse_health_disk_percent)
+    attempt("health_backup_days", parse_health_backup_days)
+    attempt("health_notify", lambda v: _bool(v, True))
     if stored.get("update_webhook_header") == "" and "update_webhook_secret" not in current.locked:
         stored.pop("update_webhook_secret", None)  # ohne Header-Name kein Header-Wert
         changes = {k: v for k, v in changes.items() if k != "update_webhook_secret"}
     for secret in ("update_github_token", "update_webhook_secret", "report_ntfy_token", "report_telegram_token",
-                   "mqtt_password", "ftp_password"):
+                   "mqtt_password", "ftp_password", "upload_gallery_password"):
         # leer = unverändert, null = löschen
         if secret in changes and not blocked(secret):
             if changes[secret] is None:

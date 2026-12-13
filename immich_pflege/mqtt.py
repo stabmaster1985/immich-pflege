@@ -9,6 +9,8 @@ Topics (``<base>`` = MQTT_BASE_TOPIC, Standard immich_pflege):
 - ``<base>/state``: Kennzahlen als JSON (retained) – nach Einlesen, Vormerken, Übertragen, Rückgängig
   und alle MQTT_PUBLISH_INTERVAL Sekunden
 - ``<base>/cmd/scan``: Knopf „Neu scannen“ (wie POST /api/scan)
+- ``<base>/ereignis``: Ereignisse (nicht gespeichert) für Automationen – Immich-Problem, wieder in Ordnung,
+  Galerie-Zugriffe (``{"event_type": …, …}``, Entität „Ereignis“)
 - ``<prefix>/<komponente>/immich_pflege/<objekt>/config``: Discovery (retained), neu gesendet beim
   Verbinden und wenn Home Assistant ``<prefix>/status`` = online meldet
 
@@ -44,12 +46,26 @@ def _local(iso: str | None, tz: str) -> str | None:
         return iso
 
 
-def build_state(svc, version: str, update_available: bool) -> dict[str, Any]:
+def health_state(health: dict[str, Any] | None, counts: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Werte des Gesundheits-Wächters und der Galerie-Zugriffe (null, solange noch nicht geprüft)."""
+    h = health or {}
+    out: dict[str, Any] = {
+        "immich_zustand": h.get("status"), "immich_problem": bool(h) and h.get("status") != "ok",
+        "gesundheit_meldungen": h.get("meldungen") or [], "speicher_belegt_prozent": h.get("speicher_prozent"),
+        "letzte_sicherung": h.get("letzte_sicherung"), "letzter_upload": h.get("letzter_upload"),
+        "uploads": h.get("uploads") or {}}
+    c = counts or {}
+    out.update(galerie_besucher=c.get("besucher"), galerie_downloads=c.get("laden"), galerien=c.get("galerien") or {})
+    return out
+
+
+def build_state(svc, version: str, update_available: bool, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """Kennzahlen aus denselben Funktionen wie Dashboard, Menüzähler und Vorgemerkt (keine eigene Rechnung).
-    Was gerade nicht bekannt ist (z. B. Alben werden noch gelesen), steht als null."""
+    Was gerade nicht bekannt ist (z. B. Alben werden noch gelesen), steht als null.
+    ``extra``: Gesundheit und Galerie-Zugriffe (siehe :func:`health_state`)."""
     s: Settings = svc.settings
     state: dict[str, Any] = {"status": "ok", "version": version, "update_verfuegbar": update_available,
-                             "immich_erreichbar": False}
+                             "immich_erreichbar": False, **(extra or {})}
     if not svc.clients:
         return {**state, "status": "nicht_eingerichtet"}
     try:
@@ -110,13 +126,27 @@ SENSORS: list[tuple[str, str, str, dict[str, Any]]] = [
     ("binary_sensor", "immich_erreichbar", "Immich erreichbar",
      {"device_class": "connectivity", "entity_category": "diagnostic", "bool": True}),
     ("binary_sensor", "update_verfuegbar", "Update verfügbar", {"device_class": "update", "bool": True}),
+    ("sensor", "immich_zustand", "Immich-Zustand",
+     {"icon": "mdi:heart-pulse", "attribute": "gesundheit_meldungen"}),
+    ("binary_sensor", "immich_problem", "Immich-Problem",
+     {"device_class": "problem", "bool": True, "attribute": "gesundheit_meldungen"}),
+    ("sensor", "speicher_belegt_prozent", "Immich-Speicher belegt",
+     {"unit_of_measurement": "%", "state_class": "measurement", "icon": "mdi:harddisk"}),
+    ("sensor", "letzte_sicherung", "Letzte Datenbank-Sicherung",
+     {"device_class": "timestamp", "entity_category": "diagnostic"}),
+    ("sensor", "letzter_upload", "Letzter Upload", {"device_class": "timestamp", "attribute": "uploads"}),
+    ("sensor", "galerie_besucher", "Galerie-Besucher",
+     {"icon": "mdi:account-eye", "state_class": "total", "attribute": "galerien"}),
+    ("sensor", "galerie_downloads", "Galerie-Downloads", {"icon": "mdi:download", "state_class": "total"}),
 ]
+EVENT_TYPES = ["problem", "wieder_ok", "galerie_erster_besuch", "galerie_besucher", "galerie_download"]
 
 
 def topics(s: Settings) -> dict[str, str]:
     base = s.mqtt_base_topic
     return {"status": f"{base}/status", "state": f"{base}/state", "cmd": f"{base}/cmd/#",
-            "scan": f"{base}/cmd/scan", "ha_status": f"{s.mqtt_discovery_prefix}/status"}
+            "scan": f"{base}/cmd/scan", "ha_status": f"{s.mqtt_discovery_prefix}/status",
+            "event": f"{base}/ereignis"}
 
 
 def discovery(s: Settings, version: str) -> list[tuple[str, dict[str, Any]]]:
@@ -136,6 +166,8 @@ def discovery(s: Settings, version: str) -> list[tuple[str, dict[str, Any]]]:
                                "state_topic": t["state"]}
         if extra.pop("bool", False):
             cfg["value_template"] = f"{{{{ 'ON' if value_json.{obj} else 'OFF' }}}}"
+        elif extra.get("device_class") == "timestamp":  # null -> unbekannt statt Fehler in Home Assistant
+            cfg["value_template"] = f"{{{{ value_json.{obj} if value_json.{obj} else None }}}}"
         else:
             cfg["value_template"] = f"{{{{ value_json.{obj} }}}}"
         attribute = extra.pop("attribute", None)
@@ -144,6 +176,9 @@ def discovery(s: Settings, version: str) -> list[tuple[str, dict[str, Any]]]:
             cfg["json_attributes_template"] = f'{{{{ {{"{attribute}": value_json.{attribute}}} | tojson }}}}'
         cfg.update(extra)
         out.append((f"{s.mqtt_discovery_prefix}/{component}/{NODE}/{obj}/config", cfg))
+    out.append((f"{s.mqtt_discovery_prefix}/event/{NODE}/ereignis/config",
+                {**common, "name": "Ereignis", "unique_id": f"{NODE}_ereignis", "object_id": f"{NODE}_ereignis",
+                 "state_topic": t["event"], "event_types": EVENT_TYPES, "icon": "mdi:bell-ring"}))
     out.append((f"{s.mqtt_discovery_prefix}/button/{NODE}/scan/config",
                 {**common, "name": "Neu scannen", "unique_id": f"{NODE}_scan", "object_id": f"{NODE}_scan",
                  "command_topic": t["scan"], "payload_press": "PRESS", "icon": "mdi:refresh"}))
@@ -155,7 +190,8 @@ class MqttBridge:
     """Hält die Verbindung zum Broker. ``trigger()`` (aus jedem Thread) schickt den Zustand bald neu."""
 
     def __init__(self, get_service: Callable[[], Any], get_version: Callable[[], tuple[str, bool]],
-                 start_scan: Callable[[], bool]):
+                 start_scan: Callable[[], bool], get_extra: Callable[[], dict[str, Any]] | None = None):
+        self._get_extra = get_extra
         self._get_service = get_service
         self._get_version = get_version
         self._start_scan = start_scan
@@ -209,6 +245,17 @@ class MqttBridge:
         """Zustand bald neu senden (thread-sicher; ohne Verbindung passiert nichts)."""
         if self._loop is not None and self._event is not None and self._task is not None:
             self._loop.call_soon_threadsafe(self._event.set)
+
+    def publish_event(self, event_type: str, **data: Any) -> bool:
+        """Ereignis an Home Assistant (Entität „Ereignis“, für Automationen) – thread-sicher, nicht gespeichert.
+        False, wenn gerade keine Verbindung besteht."""
+        client, loop = self._client, self._loop
+        if client is None or loop is None or not self.connected:
+            return False
+        payload = json.dumps({"event_type": event_type, **data}, ensure_ascii=False)
+        topic = topics(self._get_service().settings)["event"]
+        asyncio.run_coroutine_threadsafe(client.publish(topic, payload, qos=1, retain=False), loop)
+        return True
 
     def info(self) -> dict[str, Any]:
         s = self._get_service().settings
@@ -268,7 +315,8 @@ class MqttBridge:
 
     async def _send_state(self, client) -> None:
         version, update = self._get_version()
-        state = await asyncio.to_thread(build_state, self._get_service(), version, update)
+        extra = await asyncio.to_thread(self._get_extra) if self._get_extra else None
+        state = await asyncio.to_thread(build_state, self._get_service(), version, update, extra)
         await client.publish(topics(self._get_service().settings)["state"], json.dumps(state, ensure_ascii=False),
                              qos=1, retain=True)
         self.last_sent = datetime.now(timezone.utc).isoformat(timespec="seconds")

@@ -424,3 +424,61 @@ def test_counter_with_real_php(php_web, state, ftp):
     import immich_pflege.svc_upload as su
     su._counts_cache.clear()
     assert web.get("/api/upload/zugriffe").json()["ordner"]["/fotos/Zaehler"]["seitenaufrufe"] == 2
+
+
+def _counts(root, folder, visitors, downloads=0):
+    import json
+    d = {"seite": visitors, "besucher": {f"h{i}": "x" for i in range(visitors)},
+         "dateien": {"a.jpg": {"laden": downloads}} if downloads else {}}
+    (root / "fotos" / folder / ".zugriffe.php").write_text("<?php exit; ?>\n" + json.dumps(d))
+
+
+def test_access_notifications(web, state, ftp):
+    from immich_pflege.access import AccessWatch
+    import immich_pflege.svc_upload as su
+    root, _ = ftp
+    web.put("/api/settings", json={"report_channel": "ntfy", "report_ntfy_url": "https://ntfy.example/x"})
+    fr = own(state, "frank")
+    state.add_album("frank", "📤 Fest", fr[:2])
+    b = web.post("/api/upload", json={"warten": True}).json()["durchgaenge"][0]
+    sent, events = [], []
+    w = AccessWatch(lambda: web.app.state.service, notify=lambda t, x, link: sent.append((t, x, link)),
+                    on_event=lambda typ, **d: events.append((typ, d)))
+    _counts(root, "Fest", 2)
+    assert w.check() == [] and sent == []  # erster Lauf: alte Besuche nur merken
+    assert w.summary() == {"besucher": 2, "laden": 0, "galerien": {"Fest": 2}}
+    _counts(root, "Fest", 3, 1)
+    found = w.check()
+    assert [m["typ"] for m in found] == ["galerie_download"]  # Besuche gab es schon, erster Download ist neu
+    assert sent == [("📸 Galerie-Zugriff", "⬇ „Fest“: erste Datei heruntergeladen", b["galerie"])]
+    assert events[0][0] == "galerie_download" and events[0][1]["galerie"] == "Fest" and events[0][1]["besucher"] == 3
+    assert w.check() == []  # nichts Neues
+    web.put("/api/settings", json={"upload_access_notify": "alle"})
+    _counts(root, "Fest", 5, 3)
+    assert [m["text"] for m in w.check()] == ["👀 „Fest“: 2 neue Besucher (insgesamt 5)",
+                                               "⬇ „Fest“: 2 neue Downloads (insgesamt 3)"]
+    assert len(sent) == 2  # eine Nachricht je Galerie
+    # neue Galerie: erster Besuch
+    web.put("/api/settings", json={"upload_access_notify": "erster"})
+    state.add_album("frank", "📤 Neu", fr[2:3])
+    web.post("/api/upload", json={"warten": True})
+    su._counts_cache.clear()
+    _counts(root, "Neu", 1)
+    assert [m["text"] for m in w.check()] == ["👀 „Neu“ wurde zum ersten Mal angesehen"]
+    web.put("/api/settings", json={"upload_access_notify": "aus"})
+    _counts(root, "Neu", 4, 2)
+    assert w.check() == [] and w.summary()["besucher"] == 9
+
+
+def test_access_tick_needs_counter(web, state):
+    from immich_pflege.access import AccessWatch
+    calls = []
+    w = AccessWatch(lambda: web.app.state.service, clock=lambda: 0.0)
+    w.check = lambda: calls.append(1) or []  # type: ignore[method-assign]
+    web.put("/api/settings", json={"upload_counter": False})
+    w.tick()
+    assert calls == []
+    web.put("/api/settings", json={"upload_counter": True})
+    w.tick()
+    w.tick()  # innerhalb von 15 Minuten nicht noch einmal
+    assert calls == [1]

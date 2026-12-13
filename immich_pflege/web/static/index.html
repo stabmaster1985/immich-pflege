@@ -290,6 +290,19 @@
           <div class="row-gap" style="margin-top:10px"><button type="button" id="set-logout" class="btn small" hidden>Abmelden</button></div>
         </fieldset>
         <fieldset class="card">
+          <legend>Immich-Zustand (Wächter)</legend>
+          <small>Prüft alle 10 Minuten, ob mit Immich etwas nicht stimmt, und zeigt es auf der Startseite (und in Home Assistant). Aufgaben-Fehler und Datenbank-Sicherung lassen sich nur mit einem Admin-API-Key prüfen (Rechte „queue.read“ bzw. „maintenance“ oder „Alle“).</small>
+          <div class="two">
+            <label class="f">Warnen, wenn bei jemandem so viele Tage nichts hochgeladen wurde <small>0 = aus</small>
+              <input type="number" id="set-hl-upload" min="0" max="30" inputmode="numeric"></label>
+            <label class="f">Warnen ab Speicher-Belegung (%)
+              <input type="number" id="set-hl-disk" min="50" max="99" inputmode="numeric"></label>
+          </div>
+          <label class="f">Warnen, wenn die letzte Datenbank-Sicherung älter ist als (Tage) <small>0 = nicht prüfen</small>
+            <input type="number" id="set-hl-backup" min="0" max="30" inputmode="numeric"></label>
+          <label class="toggle"><input type="checkbox" id="set-hl-notify"> Probleme per ntfy/Telegram melden (Kanal wie Wochenbericht; erst, wenn ein Problem zweimal hintereinander auftritt, und noch einmal, wenn es behoben ist)</label>
+        </fieldset>
+        <fieldset class="card">
           <legend>Wochenbericht</legend>
           <label class="f">Kurze Zusammenfassung aufs Handy
             <select id="set-rep-channel">
@@ -352,6 +365,15 @@
           <label class="toggle"><input type="checkbox" id="set-upl-auto"> Automatisch hochladen (alle 5 Minuten ins Album schauen)</label>
           <label class="toggle"><input type="checkbox" id="set-upl-counter"> Zugriffe zählen: wer die Galerie öffnet, welche Bilder angesehen, Videos abgespielt und Dateien geladen werden (ohne IP-Adressen; braucht PHP auf dem Webserver – „FTP testen“ prüft das)</label>
           <label class="toggle"><input type="checkbox" id="set-upl-notify"> Galerie-Link danach per ntfy/Telegram schicken (Kanal wie Wochenbericht)</label>
+          <label class="f">Bei Zugriffen benachrichtigen <small>per ntfy/Telegram und an Home Assistant; braucht „Zugriffe zählen“</small>
+            <select id="set-upl-access"><option value="aus">aus</option><option value="erster">beim ersten Besuch und ersten Download je Galerie</option><option value="alle">bei jedem neuen Besucher und Download (höchstens alle 15 Minuten)</option></select></label>
+          <div class="two">
+            <label class="f">Neue Galerien löschen nach (Tagen) <small>0 = nie; vorhandene bleiben, wie sie sind</small>
+              <input type="number" id="set-upl-expiry" min="0" max="3650" inputmode="numeric"></label>
+            <label class="f">Passwort für neue Galerien <small>leer = ohne; vorhandene bleiben offen</small>
+              <input type="password" id="set-upl-pw" autocomplete="new-password"></label>
+          </div>
+          <label class="toggle"><input type="checkbox" id="set-upl-pw-del"> Gespeichertes Galerie-Passwort entfernen (neue Galerien wieder ohne Passwort)</label>
           <div class="row-gap"><button type="button" id="set-ftp-test" class="btn small">FTP testen</button>
             <small id="set-ftp-info" class="muted"></small></div>
         </fieldset>

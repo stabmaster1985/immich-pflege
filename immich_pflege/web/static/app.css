@@ -655,3 +655,11 @@ dialog.review[open] { display: flex; flex-direction: column; }
 .upl-counts { margin-top: 8px; table-layout: fixed; }
 .upl-counts th:first-child, .upl-counts td:first-child { width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upl-counts th:nth-child(n+2):nth-child(-n+4) { width: 11%; }
+
+/* Gesundheit (Startseite) */
+.health-box { margin: 0 0 12px; }
+.health-list { list-style: none; margin: 6px 0; padding: 0; }
+.health-list li { display: flex; gap: 6px; align-items: baseline; padding: 2px 0; font-size: .85rem; }
+.health-i { flex: 0 0 auto; width: 1.3em; text-align: center; }
+.health-all summary { cursor: pointer; font-size: .9rem; }
+.health-unbekannt { color: var(--muted); }

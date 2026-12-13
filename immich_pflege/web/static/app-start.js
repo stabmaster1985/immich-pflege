@@ -69,8 +69,11 @@ async function loadOverview() {
     ". In Immich unter Konto-Einstellungen → API-Schlüssel ergänzen oder „Alle“ wählen."));
   const statsBox = h("div", { class: "stat-box" });
   renderStats(statsBox);
+  const healthBox = h("div", { class: "health-box" });
+  renderHealth(healthBox);
   box.replaceChildren(...[
     ...keyWarn,
+    healthBox,
     tiles,
     h("h2", { class: "stage-head" }, "Zu tun"),
     todo.childElementCount ? todo : h("p", { class: "muted" }, "Alles aufgeräumt 🎉"),
@@ -84,6 +87,37 @@ async function loadOverview() {
     h("p", { class: "muted small" }, rep.kanal === "aus" ? "Wochenbericht: aus (⚙ Einstellungen)"
       : `Wochenbericht per ${rep.kanal}: ${rep.tag}s ${rep.uhrzeit}` + (rep.letzter ? ` · zuletzt ${fmtDateTime(rep.letzter)}` : "") + (rep.fehler ? ` · Fehler: ${rep.fehler}` : "")),
   ].filter(Boolean));
+}
+
+/* ---------------------------------------------------- Gesundheit */
+// Lädt getrennt von der Übersicht (fragt Immich live) – die Seite wartet nicht darauf.
+const HEALTH_ICON = { ok: "✅", warnung: "⚠️", fehler: "❌", unbekannt: "➖" };
+
+async function renderHealth(box, fresh = false, btn = null) {
+  if (btn) busy(btn, true);
+  let r;
+  try { r = await api("api/gesundheit" + (fresh ? "?frisch=1" : "")); }
+  catch (e) { box.replaceChildren(h("p", { class: "muted small" }, "Immich-Zustand nicht prüfbar: " + e.message)); return; }
+  finally { if (btn) busy(btn, false); }
+  const bad = r.punkte.filter((p) => p.stufe === "warnung" || p.stufe === "fehler");
+  const row = (p) => h("li", { class: "health-" + p.stufe }, h("span", { class: "health-i" }, HEALTH_ICON[p.stufe] || ""),
+    h("span", {}, h("b", {}, p.titel + ": "), p.text));
+  const ackable = bad.some((p) => p.id === "aufgaben" || (p.id === "speicher" && p.stufe === "fehler"));
+  const buttons = h("div", { class: "row-gap" },
+    h("button", { type: "button", class: "btn small", onclick: (e) => renderHealth(box, true, e.currentTarget) }, "↻ Jetzt prüfen"),
+    ackable ? h("button", { type: "button", class: "btn small", title: "Aktuelle Aufgaben-Fehler bzw. die neue Plattengröße als normal übernehmen",
+      onclick: async (e) => {
+        busy(e.currentTarget, true);
+        try { await api("api/gesundheit/quittieren", { method: "POST" }); toast("Als normal übernommen"); renderHealth(box); }
+        catch (err) { toast(err.message, true); busy(e.currentTarget, false); }
+      } }, "Passt so (quittieren)") : null,
+    h("span", { class: "muted small" }, `geprüft ${fmtDateTime(r.zeit)}` + (r.fehler ? ` · ${r.fehler}` : "")));
+  const all = h("details", { class: "health-all" }, h("summary", {}, bad.length ? "Alle Prüfungen" : "✅ Immich: alles in Ordnung"),
+    h("ul", { class: "health-list" }, r.punkte.map(row)), buttons);
+  if (!bad.length) { box.replaceChildren(all); return; }
+  box.replaceChildren(h("div", { class: "banner " + (r.status === "fehler" ? "err" : "warn") },
+    h("b", {}, r.status === "fehler" ? "Immich hat ein Problem" : "Bitte bei Immich nachsehen"),
+    h("ul", { class: "health-list" }, bad.map(row))), all);
 }
 
 /* ------------------------------------------------------------ Statistik */

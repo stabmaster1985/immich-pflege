@@ -48,6 +48,9 @@ class MockState:
     version: tuple[int, int, int] = (3, 2, 4)
     calls: list[tuple[str, str, str, Any]] = field(default_factory=list)
     key_permissions: dict[str, list[str]] = field(default_factory=dict)  # Benutzername -> Rechte (fehlt = all)
+    storage: dict[str, Any] | None = None  # Antwort von /server/storage (None = 3,6 TiB, 25 %)
+    queue_stats: dict[str, dict[str, int]] | None = None  # /queues je Name; None = 403 (kein Admin)
+    backups: list[dict[str, Any]] | None = None  # /admin/database-backups; None = 403
 
     # ------------------------------------------------------------ Aufbau
     def add_user(self, name: str, key: str) -> str:
@@ -264,6 +267,8 @@ def create_app(state: MockState) -> FastAPI:
         if size > 1000:
             return JSONResponse({"message": ["size must not be greater than 1000"]}, 400)
         items = list(visible(user, body.get("withDeleted", False)))
+        if body.get("createdAfter"):
+            items = [a for a in items if (a["createdAt"] or "") > body["createdAfter"]]
         if body.get("updatedAfter"):
             items = [a for a in items if a["updatedAt"] > body["updatedAfter"]]
         if body.get("trashedAfter"):
@@ -384,9 +389,32 @@ def create_app(state: MockState) -> FastAPI:
     @app.get("/api/server/storage")
     async def server_storage(request: Request):
         auth(request)
+        if state.storage is not None:
+            return state.storage
         size, used = 4_000_000_000_000, 1_000_000_000_000
         return {"diskSizeRaw": size, "diskUseRaw": used, "diskAvailableRaw": size - used,
                 "diskUsagePercentage": 25.0, "diskSize": "3.6 TiB", "diskUse": "931 GiB", "diskAvailable": "2.7 TiB"}
+
+    @app.get("/api/queues")
+    async def queues(request: Request):
+        auth(request)
+        if state.queue_stats is None:
+            return JSONResponse({"message": "Forbidden"}, 403)
+        return [{"name": k, "isPaused": False, "statistics": {"active": 0, "completed": 0, "delayed": 0, "failed": 0,
+                                                             "paused": 0, "waiting": 0, **v}}
+                for k, v in state.queue_stats.items()]
+
+    @app.get("/api/jobs")
+    async def jobs_legacy(request: Request):
+        auth(request)
+        return JSONResponse({"message": "Forbidden"}, 403)
+
+    @app.get("/api/admin/database-backups")
+    async def database_backups(request: Request):
+        auth(request)
+        if state.backups is None:
+            return JSONResponse({"message": "Forbidden"}, 403)
+        return {"backups": state.backups}
 
     @app.get("/api/search/person")
     async def search_person(request: Request, name: str = ""):

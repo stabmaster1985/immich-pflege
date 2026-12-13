@@ -29,7 +29,9 @@ from ..config import ConfigError, Settings, normalize_url, update_settings
 from ..logsetup import setup_logging
 from ..report import ReportError, Reporter, build_text
 from ..rules import RuleError, example_rules, read_rules_raw, save_rules
-from ..mqtt import MqttBridge
+from ..access import AccessWatch
+from ..health import Health
+from ..mqtt import MqttBridge, health_state
 from ..service import ActionError, ImmichError, NotConfigured, Pflege, check_server
 from ..scheduler import AutoScan
 from ..updater import BUSY, Updater
@@ -334,8 +336,27 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
         app.state.scan_thread.start()
         return True
 
-    app.state.mqtt = MqttBridge(lambda: app.state.service, version_info, start_scan_background)
+    app.state.mqtt = MqttBridge(lambda: app.state.service, version_info, start_scan_background,
+                                get_extra=lambda: health_state(app.state.health.result(), app.state.access.summary()))
     app.state.service.listeners.append(app.state.mqtt.trigger)
+
+    def post_message(title: str, text: str, link: Optional[str] = None) -> None:
+        app.state.reporter._post(title, text, click=link, link=link)
+
+    def health_changed(changes: dict[str, Any]) -> None:
+        for p in changes["neu"]:
+            app.state.mqtt.publish_event("problem", id=p["id"], titel=p["titel"], text=p["text"])
+        for p in changes["behoben"]:
+            app.state.mqtt.publish_event("wieder_ok", id=p["id"], titel=p["titel"], text=p["text"])
+        app.state.mqtt.trigger()
+
+    def access_event(event_type: str, **data: Any) -> None:
+        app.state.mqtt.publish_event(event_type, **data)
+        app.state.mqtt.trigger()
+
+    app.state.health = Health(lambda: app.state.service, notify=post_message, on_change=health_changed)
+    app.state.access = AccessWatch(lambda: app.state.service, notify=post_message, on_event=access_event)
+    app.state.auto_scan.jobs += [app.state.health.tick, app.state.access.tick]
 
     def configure_version(settings: Settings) -> None:
         v = app.state.version
@@ -960,6 +981,21 @@ def create_app(env: Mapping[str, str] | None = None, http: httpx.Client | None =
     @app.get("/api/stats/media")
     def stats_media(monat: str = Query(..., pattern=r"^\d{4}-\d{2}$"), benutzer: Optional[str] = None):
         return svc().stats_media(monat, benutzer)
+
+    @app.get("/api/gesundheit")
+    def health(frisch: bool = False):
+        """Gesundheits-Wächter: Immich erreichbar, Uploads je Person, Speicher, Aufgaben, Datenbank-Sicherung."""
+        r = app.state.health.view(fresh=frisch)
+        if r is None:
+            raise NotConfigured()
+        return {**r, "fehler": app.state.health.last_error}
+
+    @app.post("/api/gesundheit/quittieren")
+    def health_ack():
+        """Aktuelle Aufgaben-Fehler und Plattengröße als normal übernehmen."""
+        if not svc().clients:
+            raise NotConfigured()
+        return app.state.health.acknowledge()
 
     @app.get("/api/mqtt")
     def mqtt_info():

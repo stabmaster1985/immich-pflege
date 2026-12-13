@@ -158,6 +158,26 @@ class ImmichClient:
     def server_storage(self) -> dict:
         return self.request("GET", "/server/storage") or {}
 
+    def recent_uploads(self, since_iso: str, size: int = 250) -> list[dict]:
+        """Eine Seite der eigenen Medien, die seit ``since_iso`` bei Immich angekommen sind (createdAfter)."""
+        data = self.request("POST", "/search/metadata", json={"createdAfter": since_iso, "size": size})
+        return ((data or {}).get("assets") or {}).get("items") or []
+
+    def queues(self) -> dict[str, dict]:
+        """Zähler je Warteschlange (aktiv, wartend, fehlgeschlagen …) – braucht einen Admin-Key.
+        v3: GET /queues (Recht queue.read), älter bzw. ohne dieses Recht: GET /jobs (job.read)."""
+        try:
+            return {q["name"]: q.get("statistics") or {} for q in self.request("GET", "/queues") or [] if q.get("name")}
+        except ImmichError as exc:
+            if exc.status not in (403, 404):
+                raise
+        data = self.request("GET", "/jobs") or {}
+        return {k: (v or {}).get("jobCounts") or {} for k, v in data.items() if isinstance(v, dict)}
+
+    def database_backups(self) -> list[dict]:
+        """Datenbank-Sicherungen von Immich (Dateiname, Größe) – braucht einen Admin-Key."""
+        return (self.request("GET", "/admin/database-backups") or {}).get("backups") or []
+
     def search_person(self, name: str) -> list[dict]:
         return self.request("GET", "/search/person", params={"name": name}) or []
 
