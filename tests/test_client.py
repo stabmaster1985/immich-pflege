@@ -66,9 +66,15 @@ def test_scan_library(state, clients, tmp_path):
 
 
 def test_version_warning(state, clients):
+    state.version = (5, 0, 0)
+    lib = scan_library(clients, "Duplikat-Prüfung")
+    assert lib.warnings and "5.0.0" in lib.warnings[0]
+
+
+def test_immich_v4_without_warning(state, clients):
     state.version = (4, 0, 0)
     lib = scan_library(clients, "Duplikat-Prüfung")
-    assert lib.warnings and "4.0.0" in lib.warnings[0]
+    assert lib.server_version == "4.0.0" and not lib.warnings
 
 
 def test_review_album_membership_does_not_count(state, clients):
@@ -77,3 +83,27 @@ def test_review_album_membership_does_not_count(state, clients):
     lib = scan_library(clients, "Duplikat-Prüfung")
     assert lib.assets[aid].in_review_album
     assert not lib.assets[aid].in_album
+
+
+def test_bulk_update_uses_patch_on_immich_v4(state, clients):
+    """Immich v4 hat PUT /assets entfernt – Änderungen laufen über PATCH /assets."""
+    state.version = (4, 0, 0)
+    ids = [state.add_asset("frank", f"v{i}.jpg", "2023-01-01T10:00:00.000Z") for i in range(3)]
+    c = clients["frank"]
+    c.set_location(ids, 48.1, 11.6)
+    c.set_visibility(ids[:1], "archive")
+    writes = [c_[:2] for c_ in state.calls if c_[1] == "/api/assets"]
+    assert writes == [("PATCH", "/api/assets")] * 2
+    assert state.assets[ids[0]]["exifInfo"]["latitude"] == 48.1
+    assert state.assets[ids[0]]["visibility"] == "archive"
+
+
+def test_bulk_update_falls_back_to_put_on_immich_v3(state, clients):
+    state.version = (3, 4, 2)
+    aid = state.add_asset("frank", "a.jpg", "2023-01-01T10:00:00.000Z")
+    c = clients["frank"]
+    c.set_location([aid], 1.0, 2.0)
+    c.set_location([aid], 3.0, 4.0)
+    assert [c_[0] for c_ in state.calls if c_[1] == "/api/assets"] == ["PUT", "PUT"]
+    assert c._bulk_method == "PUT"  # PATCH wird nur einmal probiert
+    assert state.assets[aid]["exifInfo"]["latitude"] == 3.0

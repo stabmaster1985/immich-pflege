@@ -13,7 +13,7 @@ def web(env, http):
 
 
 def writes(state):
-    return [c for c in state.calls if c[0] in ("PUT", "DELETE") or (c[0] == "POST" and c[1] == "/api/albums")]
+    return [c for c in state.calls if c[0] in ("PUT", "PATCH", "DELETE") or (c[0] == "POST" and c[1] == "/api/albums")]
 
 
 def test_stage_duplicates_nothing_sent_and_hidden(web, state):
@@ -61,7 +61,7 @@ def test_stage_locations_and_apply_all(web, state):
     r = web.post("/api/staged/apply").json()
     assert r["uebertragen"] == 3 and r["fehler"] == 0
     assert web.get("/api/staged").json()["anzahl"] == 0
-    puts = [c for c in state.calls if c[:2] == ("PUT", "/api/assets")]
+    puts = [c for c in state.calls if c[0] in ("PUT", "PATCH") and c[1] == "/api/assets"]
     assert sum(len(c[3]["ids"]) for c in puts) == 3
 
 

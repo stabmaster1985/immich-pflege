@@ -76,9 +76,9 @@ def check_server(clients: dict[str, ImmichClient]) -> dict[str, Any]:
                 v = client.server_version()
                 result["version"] = f"{v.get('major')}.{v.get('minor')}.{v.get('patch')}"
                 result["erreichbar"] = True
-                if v.get("major") != 3:
+                if v.get("major") not in (3, 4):
                     result["warnungen"].append(
-                        f"Immich {result['version']} erkannt – getestet ist das Tool mit 3.x")
+                        f"Immich {result['version']} erkannt – getestet ist das Tool mit 3.x und 4.x")
             me = client.me()
             result["schluessel"][name] = {"ok": True, "konto": me.get("email") or me.get("name"),
                                           **key_permissions(client)}

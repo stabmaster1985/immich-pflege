@@ -134,7 +134,7 @@ def test_against_mock(state, clients):
     # alle mit hoher Sicherheit übernehmen
     res = apply_locations(lib, clients, None, 2, False, min_confidence="hoch")
     assert res["aktualisiert"] == 2  # DSC10000 + IMG_0200 2.JPG
-    puts = [c for c in state.calls if c[:2] == ("PUT", "/api/assets")]
+    puts = [c for c in state.calls if c[0] in ("PUT", "PATCH") and c[1] == "/api/assets"]
     assert {c[2] for c in puts} == {"frank", "julia"}
     assert lib.assets[by_name["DSC10000.JPG"].asset.id].has_gps
 

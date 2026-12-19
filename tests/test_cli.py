@@ -31,7 +31,7 @@ def test_duplicates_preview_is_default(svc, state):
     assert r.exit_code == 0, r.output
     data = json.loads(r.stdout)
     assert data["gesamt"] == 3
-    assert not any(c[0] in ("PUT", "DELETE", "POST") and c[1] != "/api/search/metadata" for c in state.calls)
+    assert not any(c[0] in ("PUT", "PATCH", "DELETE", "POST") and c[1] != "/api/search/metadata" for c in state.calls)
 
 
 def test_duplicates_table_and_csv(svc):

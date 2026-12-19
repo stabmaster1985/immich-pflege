@@ -440,14 +440,16 @@ Die Tests laufen gegen einen **Mock-Immich** (`tests/mock_immich.py`). Er bildet
 DATA_DIR=./data .venv/bin/uvicorn immich_pflege.web.app:create_app --factory --port 2222
 ```
 
-### Hinweise zur Immich-API (geprüft gegen die OpenAPI-Spezifikation v3.2.4 und v3.3.1)
+### Hinweise zur Immich-API (geprüft gegen die OpenAPI-Spezifikation v3.2.4, v3.3.1, v3.4.2 und v4.0.0)
 
-- `PUT /api/assets` (Koordinaten setzen) ist in v3 als *deprecated* markiert, ist aber in 3.2.4 und 3.3.1 der einzige Weg dafür. Der Aufruf steckt an einer Stelle in `client.py` (`set_location`).
+- **Medien ändern** (Ort, Aufnahmezeit, Archiv, Duplikat lösen): Immich v4 hat `PUT /api/assets` entfernt und durch `PATCH /api/assets` ersetzt. Das Tool probiert beim ersten Mal `PATCH` und fällt bei 404/405 auf `PUT` zurück (Immich 3.x). Das steckt an einer Stelle in `client.py` (`update_assets`).
+- **Personen zusammenführen** nutzt weiter `POST /api/people/{id}/merge`. Es ist in v4 *deprecated*, aber vorhanden. Das neue `POST /api/people/merge` führt automatisch auch die Personen der anderen Benutzer mit zusammen; das wäre ein Eingriff in Julias bzw. Franks Daten ohne Vormerkliste.
+- `GET /api/server/config` (Papierkorb-Tage) ist in v4 *deprecated*, liefert `trashDays` aber weiter; der Ersatz `GET /api/public/config` enthält diesen Wert nicht.
 - In `POST /api/search/metadata` sind seit 3.2.0 die einfachen Filter (`isNotInAlbum`, `albumIds`, `personIds`, `tagIds`, `page`) *deprecated* zugunsten von `filter` und `cursor`. Sie funktionieren weiter. Das Tool liest `nextCursor` und fällt auf `nextPage` zurück.
 - **Texterkennung:** `GET /api/assets/{id}/ocr` (seit Immich 2.x, Recht `asset.read`) liefert erkannte Textfelder mit Ecken (0–1). Das Tool fragt sie nur für Bilder ohne Ort ab und ordnet Bilder mit viel Text der Herkunft „Dokumente & Text“ zu.
 - **Albuminhalte:** `POST /api/search/metadata` mit `albumIds` liefert jedem Benutzer nur seine eigenen Medien, und `GET /api/albums/{id}` enthält seit 3.x keine Medienliste mehr. Findet die Suche weniger, als das Album zählt (`assetCount`), etwa Julias Fotos in Franks nicht geteiltem Album, liest das Tool das Album über `GET /api/timeline/buckets` und `/bucket` mit `albumId` nach. So zeigt auch Immich ein Album an, mit allen Besitzern.
 - Titelbilder setzt das Tool mit `PATCH /api/albums/{id}` (`albumThumbnailAssetId`), immer mit dem Key des Album-Besitzers.
-- Bulk-Aufrufe gehen in Blöcken zu 500 IDs. Ist Immich nicht 3.x, erscheint eine Warnung.
+- Bulk-Aufrufe gehen in Blöcken zu 500 IDs. Ist Immich weder 3.x noch 4.x, erscheint eine Warnung.
 - Assets mit `visibility` `hidden` (Live-Photo-Videos) oder `locked` sowie Medien im Papierkorb werden ignoriert. Über Partner-Freigaben sichtbare Medien werden nur ihrem Besitzer zugeordnet.
 
 ---

@@ -50,6 +50,7 @@ class ImmichClient:
         self.user = user
         self._key = api_key
         self._http = http or httpx.Client(timeout=timeout)
+        self._bulk_method: str | None = None  # PATCH (ab Immich v4) oder PUT (v3)
 
     # ------------------------------------------------------------------ Basis
     def request(self, method: str, path: str, *, json: Any = None, params: dict | None = None,
@@ -267,11 +268,27 @@ class ImmichClient:
     def server_config(self) -> dict:
         return self.request("GET", "/server/config") or {}
 
+    def update_assets(self, body: dict) -> None:
+        """Mehrere Medien ändern: ab Immich v4 PATCH /assets, davor PUT /assets.
+
+        Die passende Methode wird beim ersten Aufruf ermittelt und gemerkt."""
+        if self._bulk_method:
+            self.request(self._bulk_method, "/assets", json=body)
+            return
+        try:
+            self.request("PATCH", "/assets", json=body)
+            self._bulk_method = "PATCH"
+        except ImmichError as exc:
+            if exc.status not in (404, 405):
+                raise
+            self.request("PUT", "/assets", json=body)
+            self._bulk_method = "PUT"
+
     def shift_time(self, ids: Iterable[str], minutes: int) -> int:
-        """Aufnahmezeit um ``minutes`` verschieben (PUT /assets, dateTimeRelative)."""
+        """Aufnahmezeit um ``minutes`` verschieben (dateTimeRelative)."""
         n = 0
         for batch in chunked(ids):
-            self.request("PUT", "/assets", json={"ids": batch, "dateTimeRelative": minutes})
+            self.update_assets({"ids": batch, "dateTimeRelative": minutes})
             n += len(batch)
         return n
 
@@ -279,7 +296,7 @@ class ImmichClient:
         """archive = aus der Zeitleiste nehmen (bleibt in Suche und Alben), timeline = zurück."""
         n = 0
         for batch in chunked(ids):
-            self.request("PUT", "/assets", json={"ids": batch, "visibility": visibility})
+            self.update_assets({"ids": batch, "visibility": visibility})
             n += len(batch)
         return n
 
@@ -291,11 +308,9 @@ class ImmichClient:
         return n
 
     def set_location(self, ids: Iterable[str], latitude: float, longitude: float) -> int:
-        # PUT /assets ist in v3 als "deprecated" markiert, aber (Stand v3.2.4) der einzige
-        # Weg, Koordinaten zu setzen. Bei einer späteren Immich-Version hier anpassen.
         n = 0
         for batch in chunked(ids):
-            self.request("PUT", "/assets", json={"ids": batch, "latitude": latitude,
+            self.update_assets({"ids": batch, "latitude": latitude,
                                                   "longitude": longitude})
             n += len(batch)
         return n
@@ -304,7 +319,7 @@ class ImmichClient:
         """Entfernt Medien aus Immichs Duplikat-Gruppen (duplicateId = null)."""
         n = 0
         for batch in chunked(ids):
-            self.request("PUT", "/assets", json={"ids": batch, "duplicateId": None})
+            self.update_assets({"ids": batch, "duplicateId": None})
             n += len(batch)
         return n
 

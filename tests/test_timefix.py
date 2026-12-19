@@ -75,7 +75,7 @@ def test_stage_apply_and_undo(web, state):
     one = next(e for e in r["eintraege"] if e["art"] == "standard")
     web.post("/api/staged/timefix", json={"eintraege": [{"id": cam["id"]}, {"id": one["id"], "ziel": "1998-05-02T14:30"}]})
     assert web.get("/api/timefix").json()["gesamt"] == 2
-    assert not [c for c in state.calls if c[0] == "PUT"]
+    assert not [c for c in state.calls if c[0] in ("PUT", "PATCH")]
     assert web.post("/api/staged/apply", json={}).json()["uebertragen"] == 2
     sony = state.assets[state.ids["sony"][0]]
     assert sony["localDateTime"] == "2024-04-01T10:03:00.000Z"

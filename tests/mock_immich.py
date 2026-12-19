@@ -540,6 +540,17 @@ def create_app(state: MockState) -> FastAPI:
         return Response(status_code=204)
 
     @app.put("/api/assets", status_code=204)
+    async def update_assets_v3(request: Request):
+        if state.version[0] >= 4:  # in Immich v4 entfernt
+            return JSONResponse({"message": "Cannot PUT /api/assets"}, 404)
+        return await update_assets(request)
+
+    @app.patch("/api/assets", status_code=204)
+    async def update_assets_v4(request: Request):
+        if state.version[0] < 4:  # erst ab Immich v4
+            return JSONResponse({"message": "Cannot PATCH /api/assets"}, 404)
+        return await update_assets(request)
+
     async def update_assets(request: Request):
         user = auth(request)
         body = await record(request, user)

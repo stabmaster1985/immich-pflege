@@ -265,8 +265,8 @@ def scan_library(clients: dict[str, ImmichClient], review_album: str, previous: 
     first = next(iter(clients.values()))
     v = first.server_version()
     server_version = version_string(v)
-    if v.get("major") != 3:
-        msg = f"Immich-Version {server_version} erkannt – getestet ist das Tool mit 3.x"
+    if v.get("major") not in (3, 4):
+        msg = f"Immich-Version {server_version} erkannt – getestet ist das Tool mit 3.x und 4.x"
         log.warning(msg)
         warnings.append(msg)
 
